@@ -106,6 +106,57 @@ function velocity(squadRows, n = 2) {
 }
 
 // ---------------------------------------------------------------------------
+// FILTRO DE SPRINTS (Agilidade)
+// Mesmas regras dos cards de Agilidade, mas aplicadas no intervalo escolhido
+// (Sprint Inicio ate Sprint Fim, inclusive) em vez das "2 ultimas sprints".
+// Nenhuma regra existente foi alterada: sem filtro, o app continua usando
+// lastSprintsAggregate / velocity / bugsRatePerSprint normalmente.
+// ---------------------------------------------------------------------------
+/** Sprints que podem ser escolhidas no filtro: ativas e com pontos preenchidos (mesmo criterio dos cards) */
+function selectableSprints(squadRows) {
+  return (squadRows || []).filter((r) => isRowActive(r) && (isNum(r.pointsPlanned) || isNum(r.pointsDelivered)));
+}
+
+/**
+ * Sprints entre startId e endId (inclusive), na ordem cadastrada.
+ * Retorna null se alguma das sprints nao existir ou se a Fim vier antes do Inicio.
+ */
+function sprintRange(squadRows, startId, endId) {
+  const list = selectableSprints(squadRows);
+  const i = list.findIndex((r) => String(r.id) === String(startId));
+  const j = list.findIndex((r) => String(r.id) === String(endId));
+  if (i < 0 || j < 0 || j < i) return null;
+  return list.slice(i, j + 1);
+}
+
+/**
+ * Indicadores de Agilidade no intervalo selecionado:
+ *  - Pontos Planejados / Entregues = soma das sprints do intervalo
+ *  - % de Entrega = Entregues / Planejados
+ *  - Velocity = media de pontos entregues das sprints do intervalo
+ *  - Taxa de Bugs = (soma Bugs Abertos / soma Pontos Entregues) * 100
+ */
+function sprintRangeMetrics(squadRows, startId, endId) {
+  const rows = sprintRange(squadRows, startId, endId);
+  if (!rows || !rows.length) return null;
+  const totalPlanned = rows.reduce((acc, r) => acc + (toNum(r.pointsPlanned) || 0), 0);
+  const totalDelivered = rows.reduce((acc, r) => acc + (toNum(r.pointsDelivered) || 0), 0);
+  const variation = totalPlanned ? (totalDelivered - totalPlanned) / totalPlanned : 0;
+  const vel = totalDelivered / rows.length;
+  const bugsOpened = rows.reduce((acc, r) => acc + (toNum(r.bugsOpened) || 0), 0);
+  const rate = totalDelivered ? (bugsOpened / totalDelivered) * 100 : null;
+  return {
+    rows,
+    count: rows.length,
+    totalPlanned,
+    totalDelivered,
+    variation,
+    velocity: vel,
+    bugsRate: { bugsOpened, pointsDelivered: totalDelivered, rate },
+  };
+}
+
+// ---------------------------------------------------------------------------
 // KPI 5 - Taxa de solucao mensal de bugs
 // Resolvidos / Abertos da sprint mais recente (por Data Fim) com dado de bug
 // preenchido na Tabela 3 (max 100%)
@@ -364,7 +415,7 @@ function sortedFilledSquad(squadRows) {
     .sort((a, b) => new Date(a.endDate) - new Date(b.endDate));
 }
 
-function buildExecutiveSummary(automationRows, squadRows) {
+function buildExecutiveSummary(automationRows, squadRows, options = {}) {
   const months = filledAutomationRows(automationRows);
   const sprints = sortedFilledSquad(squadRows);
 
@@ -505,6 +556,7 @@ function buildExecutiveSummary(automationRows, squadRows) {
 
   return {
     insufficientData: false,
+    sections: buildSummarySections(automationRows, squadRows, options),
     noPreviousPeriod,
     periodLabel,
     overallSentence,
@@ -516,6 +568,294 @@ function buildExecutiveSummary(automationRows, squadRows) {
 
 function formatIntLocal(v) {
   return new Intl.NumberFormat('pt-BR').format(Math.round(v || 0));
+}
+
+// ============================================================================
+// RESUMO EXECUTIVO SEGMENTADO (Automacao / Bugs / Agilidade)
+// Reaproveita as MESMAS formulas dos cards do dashboard. So acrescenta a
+// comparacao com o periodo anterior para dizer se houve crescimento, queda
+// ou "nao houve crescimento".
+// ============================================================================
+function fmtPctLocal(fraction) {
+  return `${(fraction * 100).toFixed(1).replace('.', ',')}%`;
+}
+
+function fmtPp(diffFraction) {
+  const v = diffFraction * 100;
+  return `${v > 0 ? '+' : ''}${v.toFixed(1).replace('.', ',')} p.p.`;
+}
+
+/**
+ * Monta a tendencia de um indicador.
+ * higherIsBetter=false -> usado para bugs (subir e ruim).
+ * words = { up, down, flat } textos especificos; ref = periodo de comparacao.
+ */
+function trendInfo(diff, { higherIsBetter = true, ref, unit = (d) => formatIntLocal(Math.abs(d)), words } = {}) {
+  if (diff === null || diff === undefined || !Number.isFinite(diff)) {
+    return { dir: 'none', text: 'Sem período anterior para comparação' };
+  }
+  const w = words || { up: 'Crescimento de', down: 'Queda de', flat: 'Não houve crescimento' };
+  const refText = ref ? ` em relação a ${ref}` : '';
+  const eps = 1e-9;
+  if (Math.abs(diff) < eps) return { dir: 'flat', text: `${w.flat}${refText}` };
+  const up = diff > 0;
+  return {
+    dir: up ? 'up' : 'down',
+    good: up === higherIsBetter,
+    text: `${up ? w.up : w.down} ${unit(diff)}${refText}`,
+  };
+}
+
+function sectionConclusion(metrics, nomeArea, noGrowthText) {
+  const comparable = metrics.filter((m) => m.trend && m.trend.dir && m.trend.dir !== 'none');
+  if (!comparable.length) return `Sem período anterior para avaliar a evolução de ${nomeArea}.`;
+  const good = comparable.filter((m) => m.trend.good === true).length;
+  const bad = comparable.filter((m) => m.trend.good === false).length;
+  const ups = comparable.filter((m) => m.trend.dir === 'up' && m.growth).length;
+  const growthMetrics = comparable.filter((m) => m.growth);
+  if (growthMetrics.length && ups === 0) {
+    return noGrowthText || `Não houve crescimento em ${nomeArea} em relação ao período anterior.`;
+  }
+  if (good === 0 && bad === 0) return `Sem variação nos indicadores de ${nomeArea} em relação ao período anterior.`;
+  if (bad === 0 && good > 0) return `${nomeArea[0].toUpperCase()}${nomeArea.slice(1)}: evolução positiva no período.`;
+  if (good === 0 && bad > 0) return `${nomeArea[0].toUpperCase()}${nomeArea.slice(1)}: indicadores pioraram no período.`;
+  return `${nomeArea[0].toUpperCase()}${nomeArea.slice(1)}: resultado misto, com pontos de atenção.`;
+}
+
+function automationSection(automationRows) {
+  const months = filledAutomationRows(automationRows || []);
+  if (!months.length) return { key: 'automacao', title: 'Automação', icon: '🤖', period: 'Sem meses cadastrados', metrics: [], conclusion: 'Sem dados de automação cadastrados.' };
+  const last = months[months.length - 1];
+  const prev = months.length >= 2 ? months[months.length - 2] : null;
+  const ref = prev ? prev.month : null;
+
+  const planned = toNum(last.planned) || 0;
+  const realized = toNum(last.realized) || 0;
+  const homologated = toNum(last.homologated) || 0;
+  const pct = planned ? realized / planned : 0;
+
+  const metrics = [];
+  metrics.push({
+    label: 'Automações realizadas',
+    value: formatIntLocal(realized),
+    growth: true,
+    trend: trendInfo(prev ? realized - (toNum(prev.realized) || 0) : null, {
+      ref, words: { up: 'Crescimento de', down: 'Queda de', flat: 'Não houve crescimento de automações' },
+      unit: (d) => `${d > 0 ? '+' : ''}${formatIntLocal(Math.abs(d))} ${Math.abs(d) === 1 ? 'automação' : 'automações'}`,
+    }),
+  });
+  metrics.push({
+    label: 'Automações planejadas',
+    value: formatIntLocal(planned),
+    trend: trendInfo(prev ? planned - (toNum(prev.planned) || 0) : null, { ref, words: { up: 'Aumento de', down: 'Redução de', flat: 'Sem alteração no planejado' } }),
+  });
+  const prevPct = prev && toNum(prev.planned) ? (toNum(prev.realized) || 0) / toNum(prev.planned) : null;
+  metrics.push({
+    label: '% Geral automatizado realizado',
+    value: fmtPctLocal(pct),
+    growth: true,
+    trend: trendInfo(prevPct === null ? null : pct - prevPct, { ref, unit: (d) => fmtPp(Math.abs(d)).replace('+', '') }),
+  });
+  const healthRate = homologationRate(last.realized, last.homologated);
+  metrics.push({
+    label: 'Saúde da automação (homologadas)',
+    value: `${formatIntLocal(homologated)} · ${fmtPctLocal(healthRate)}`,
+    growth: true,
+    trend: trendInfo(prev ? homologated - (toNum(prev.homologated) || 0) : null, { ref, unit: (d) => `${d > 0 ? '+' : ''}${formatIntLocal(Math.abs(d))} ${Math.abs(d) === 1 ? 'homologada' : 'homologadas'}`, words: { up: 'Crescimento de', down: 'Queda de', flat: 'Não houve crescimento de homologadas' } }),
+  });
+  const kpi3 = kpi3EfficiencyVariation(automationRows);
+  if (kpi3) {
+    const dir = kpi3.status === 'Melhorou' ? 'up' : kpi3.status === 'Piorou' ? 'down' : 'flat';
+    metrics.push({
+      label: 'Eficiência vs planejamento',
+      value: fmtPctLocal(kpi3.current),
+      growth: true,
+      trend: {
+        dir,
+        ...(dir === 'flat' ? {} : { good: dir === 'up' }),
+        text: dir === 'flat'
+          ? `Não houve crescimento da eficiência em relação a ${ref} (${fmtPctLocal(kpi3.previous)})`
+          : `${kpi3.status} em relação a ${ref}: ${fmtPctLocal(kpi3.previous)} → ${fmtPctLocal(kpi3.current)} (variação ${fmtPct1(kpi3.variation * 100)})`,
+      },
+    });
+  }
+
+  return {
+    key: 'automacao',
+    title: 'Automação',
+    icon: '🤖',
+    period: prev ? `${last.month} vs ${prev.month}` : `${last.month} (sem mês anterior)`,
+    metrics,
+    conclusion: sectionConclusion(metrics, 'automação', 'Não houve crescimento da automação em relação ao período anterior.'),
+  };
+}
+
+function bugsSection(squadRows) {
+  const rows = filledSquadBugRows(squadRows || []);
+  if (!rows.length) return { key: 'bugs', title: 'Bugs', icon: '🐞', period: 'Sem sprints com bugs cadastrados', metrics: [], conclusion: 'Sem dados de bugs cadastrados.' };
+  const last = rows[rows.length - 1];
+  const prev = rows.length >= 2 ? rows[rows.length - 2] : null;
+  const ref = prev ? (prev.sprint || 'sprint anterior') : null;
+  const bugWord = (d) => `${formatIntLocal(Math.abs(d))} ${Math.abs(d) === 1 ? 'bug' : 'bugs'}`;
+
+  // Mesma formula dos cards: Backlog = Abertos - Resolvidos - Cancelados
+  const sum = (list, f) => list.reduce((a, r) => a + (toNum(r[f]) || 0), 0);
+  const activeAll = (squadRows || []).filter((r) => isRowActive(r));
+  const totalOpened = sum(rows, 'bugsOpened');
+  const totalResolved = sum(rows, 'bugsResolved');
+  const totalCancelled = sum(activeAll, 'bugsCancelled');
+  const backlog = totalOpened - totalResolved - totalCancelled;
+  const before = rows.slice(0, -1);
+  const lastCancelled = toNum(last.bugsCancelled) || 0;
+  const backlogBefore = prev ? sum(before, 'bugsOpened') - sum(before, 'bugsResolved') - (totalCancelled - lastCancelled) : null;
+
+  const metrics = [];
+  metrics.push({
+    label: 'Backlog atual',
+    value: formatIntLocal(backlog),
+    detail: `Abertos ${formatIntLocal(totalOpened)} · Resolvidos ${formatIntLocal(totalResolved)} · Cancelados ${formatIntLocal(totalCancelled)}`,
+    trend: trendInfo(backlogBefore === null ? null : backlog - backlogBefore, { higherIsBetter: false, ref, unit: bugWord, words: { up: 'Aumento de', down: 'Redução de', flat: 'Não houve aumento do backlog' } }),
+  });
+  const k5 = kpi5BugsOpenedTrend(squadRows);
+  metrics.push({
+    label: `Bugs abertos na ${last.sprint || 'sprint mais recente'}`,
+    value: formatIntLocal(k5 ? k5.opened : 0),
+    trend: trendInfo(k5 ? k5.delta : null, { higherIsBetter: false, ref, unit: bugWord, words: { up: 'Aumento de', down: 'Redução de', flat: 'Não houve aumento de bugs abertos' } }),
+  });
+  const resolvedLast = toNum(last.bugsResolved) || 0;
+  metrics.push({
+    label: `Bugs resolvidos na ${last.sprint || 'sprint mais recente'}`,
+    value: formatIntLocal(resolvedLast),
+    growth: true,
+    trend: trendInfo(prev ? resolvedLast - (toNum(prev.bugsResolved) || 0) : null, { ref, unit: bugWord, words: { up: 'Crescimento de', down: 'Queda de', flat: 'Não houve crescimento de bugs resolvidos' } }),
+  });
+  const k8 = bugsGeneralResolutionRate(squadRows);
+  const k8Before = prev ? bugsGeneralResolutionRate(before) : null;
+  metrics.push({
+    label: 'Taxa geral de resolução',
+    value: fmtPctLocal(k8 ? k8.rate : 0),
+    growth: true,
+    trend: trendInfo(k8 && k8Before ? k8.rate - k8Before.rate : null, { ref: prev ? `até a ${prev.sprint || 'sprint anterior'}` : null, unit: (d) => fmtPp(Math.abs(d)).replace('+', '') }),
+  });
+
+  return {
+    key: 'bugs',
+    title: 'Bugs — Esteira de Desenvolvimento',
+    icon: '🐞',
+    period: prev ? `${last.sprint || 'Sprint mais recente'} vs ${prev.sprint || 'sprint anterior'}` : `${last.sprint || 'Sprint mais recente'} (sem sprint anterior)`,
+    metrics,
+    conclusion: sectionConclusion(metrics, 'bugs', 'Não houve crescimento na resolução de bugs em relação ao período anterior.'),
+  };
+}
+
+/**
+ * Agilidade: mesmo periodo dos cards (2 ultimas sprints, ou o Filtro de Sprints
+ * se estiver aplicado) comparado com o mesmo numero de sprints imediatamente antes.
+ */
+function agilitySection(squadRows, { sprintStartId, sprintEndId } = {}) {
+  const list = selectableSprints(squadRows);
+  if (!list.length) return { key: 'agilidade', title: 'Agilidade', icon: '🏃', period: 'Sem sprints cadastradas', metrics: [], conclusion: 'Sem dados de agilidade cadastrados.' };
+
+  let startIdx;
+  let endIdx;
+  const range = sprintStartId && sprintEndId ? sprintRange(squadRows, sprintStartId, sprintEndId) : null;
+  if (range) {
+    startIdx = list.findIndex((r) => String(r.id) === String(range[0].id));
+    endIdx = startIdx + range.length - 1;
+  } else {
+    endIdx = list.length - 1;
+    startIdx = Math.max(0, list.length - 2);
+  }
+  const n = endIdx - startIdx + 1;
+  const cur = list.slice(startIdx, endIdx + 1);
+  const prevWin = startIdx - n >= 0 ? list.slice(startIdx - n, startIdx) : null;
+
+  const agg = (rows) => {
+    const planned = rows.reduce((a, r) => a + (toNum(r.pointsPlanned) || 0), 0);
+    const delivered = rows.reduce((a, r) => a + (toNum(r.pointsDelivered) || 0), 0);
+    const bugs = rows.reduce((a, r) => a + (toNum(r.bugsOpened) || 0), 0);
+    return {
+      planned,
+      delivered,
+      ratio: planned ? delivered / planned : 0,
+      velocity: rows.length ? delivered / rows.length : 0,
+      bugRate: delivered ? (bugs / delivered) * 100 : null,
+      bugs,
+    };
+  };
+  const label = (rows) => (rows.length === 1 ? (rows[0].sprint || '—') : `${rows[0].sprint || '—'} a ${rows[rows.length - 1].sprint || '—'}`);
+  const c = agg(cur);
+  const p = prevWin ? agg(prevWin) : null;
+  const ref = prevWin ? label(prevWin) : null;
+  const pts = (d) => `${formatIntLocal(Math.abs(d))} pts`;
+
+  // Taxa de bugs: sem filtro usa a mesma regra do card (sprint mais recente vs sprint anterior);
+  // com filtro, o intervalo selecionado vs o mesmo numero de sprints anteriores.
+  let bugsRate;
+  let bugDiff = null;
+  let bugRef = ref;
+  if (range) {
+    bugsRate = { bugsOpened: c.bugs, rate: c.bugRate };
+    if (p && c.bugRate !== null && p.bugRate !== null) bugDiff = c.bugRate - p.bugRate;
+  } else {
+    bugsRate = bugsRatePerSprint(squadRows);
+    const byEnd = (squadRows || [])
+      .filter((r) => isRowActive(r) && r.endDate && isNum(r.pointsDelivered))
+      .slice()
+      .sort((a, b) => new Date(a.endDate) - new Date(b.endDate));
+    if (byEnd.length >= 2 && bugsRate && bugsRate.rate !== null) {
+      const pv = byEnd[byEnd.length - 2];
+      const pvDelivered = toNum(pv.pointsDelivered) || 0;
+      if (pvDelivered) {
+        bugDiff = bugsRate.rate - ((toNum(pv.bugsOpened) || 0) / pvDelivered) * 100;
+        bugRef = pv.sprint || 'sprint anterior';
+      }
+    }
+  }
+
+  const metrics = [
+    {
+      label: 'Pontos entregues / planejados',
+      value: `${formatIntLocal(c.delivered)} / ${formatIntLocal(c.planned)}`,
+      growth: true,
+      trend: trendInfo(p ? c.delivered - p.delivered : null, { ref, unit: pts, words: { up: 'Crescimento de', down: 'Queda de', flat: 'Não houve crescimento de pontos entregues' } }),
+    },
+    {
+      label: '% de entrega',
+      value: fmtPctLocal(c.ratio),
+      growth: true,
+      trend: trendInfo(p ? c.ratio - p.ratio : null, { ref, unit: (d) => fmtPp(Math.abs(d)).replace('+', '') }),
+    },
+    {
+      label: 'Velocity',
+      value: formatIntLocal(c.velocity),
+      growth: true,
+      trend: trendInfo(p ? Math.round(c.velocity) - Math.round(p.velocity) : null, { ref, unit: pts, words: { up: 'Crescimento de', down: 'Queda de', flat: 'Não houve crescimento da velocity' } }),
+    },
+    {
+      label: 'Taxa de bugs por sprint',
+      value: bugsRate && bugsRate.rate !== null
+        ? `${formatIntLocal(bugsRate.bugsOpened)} ${bugsRate.bugsOpened === 1 ? 'bug' : 'bugs'} · ${bugsRate.rate.toFixed(2).replace('.', ',')}%`
+        : '—',
+      trend: trendInfo(bugDiff, {
+        higherIsBetter: false, ref: bugRef, unit: (d) => fmtPp(Math.abs(d) / 100).replace('+', ''),
+        words: { up: 'Aumento de', down: 'Redução de', flat: 'Não houve aumento da taxa de bugs' },
+      }),
+    },
+  ];
+
+  return {
+    key: 'agilidade',
+    title: 'Agilidade',
+    icon: '🏃',
+    period: `${label(cur)} (${n} ${n === 1 ? 'sprint' : 'sprints'}${range ? ' · filtro aplicado' : ''})${ref ? ` vs ${ref}` : ''}`,
+    metrics,
+    conclusion: sectionConclusion(metrics, 'agilidade', 'Não houve crescimento da agilidade em relação ao período anterior.'),
+  };
+}
+
+function buildSummarySections(automationRows, squadRows, options = {}) {
+  return [automationSection(automationRows), bugsSection(squadRows), agilitySection(squadRows, options)];
 }
 
 // Exporta tudo em um unico objeto global simples (sem bundler / modulos ES)
@@ -540,9 +880,13 @@ window.KpiCalc = {
   lastMonthHomologation,
   lastSprintsAggregate,
   velocity,
+  selectableSprints,
+  sprintRange,
+  sprintRangeMetrics,
   bugsGeneralResolutionRate,
   bugsRatePerSprint,
   buildExecutiveSummary,
+  buildSummarySections,
   trend,
 };
 })();

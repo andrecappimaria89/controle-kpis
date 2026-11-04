@@ -202,3 +202,60 @@ test('buildExecutiveSummary nunca retorna NaN/Infinity/undefined nos textos gera
   assert.ok(s.positives.length + s.attentions.length <= 6); // no maximo 3 + 3
   assert.ok(s.actions.length <= 3);
 });
+
+// ---------------------------------------------------------------------------
+// Filtro de Sprints (Agilidade)
+// ---------------------------------------------------------------------------
+const sprintRows = [
+  { id: 's32', sprint: 'Sprint 32', pointsPlanned: 50, pointsDelivered: 74, bugsOpened: 1, active: true },
+  { id: 's33', sprint: 'Sprint 33', pointsPlanned: 56, pointsDelivered: 62, bugsOpened: 2, active: true },
+  { id: 's34', sprint: 'Sprint 34', pointsPlanned: 64, pointsDelivered: 69, bugsOpened: 0, active: true },
+  { id: 's35', sprint: 'Sprint 35', pointsPlanned: 61, pointsDelivered: 56, bugsOpened: 3, active: true },
+  { id: 'sx', sprint: 'Desmarcada', pointsPlanned: 10, pointsDelivered: 10, active: false },
+  { id: 'sv', sprint: 'Sem pontos', pointsPlanned: '', pointsDelivered: '', active: true },
+];
+
+test('sprintRangeMetrics soma/media apenas as sprints do intervalo (33 a 35)', () => {
+  const m = C.sprintRangeMetrics(sprintRows, 's33', 's35');
+  assert.equal(m.count, 3);
+  assert.equal(m.totalPlanned, 56 + 64 + 61);
+  assert.equal(m.totalDelivered, 62 + 69 + 56);
+  assert.equal(m.velocity, (62 + 69 + 56) / 3);
+  assert.equal(m.bugsRate.bugsOpened, 5);
+  assert.equal(m.bugsRate.rate, (5 / 187) * 100);
+});
+
+test('sprintRange: Fim antes do Inicio ou sprint inexistente retorna null; Inicio = Fim vale 1 sprint', () => {
+  assert.equal(C.sprintRange(sprintRows, 's35', 's33'), null);
+  assert.equal(C.sprintRange(sprintRows, 's33', 'nao-existe'), null);
+  assert.equal(C.sprintRangeMetrics(sprintRows, 's34', 's34').count, 1);
+});
+
+test('selectableSprints so lista sprints ativas e com pontos cadastrados', () => {
+  assert.deepEqual(C.selectableSprints(sprintRows).map((r) => r.id), ['s32', 's33', 's34', 's35']);
+});
+
+// ---------------------------------------------------------------------------
+// Resumo Executivo segmentado (Automacao / Bugs / Agilidade)
+// ---------------------------------------------------------------------------
+test('Resumo Executivo traz as 3 secoes: Automacao, Bugs e Agilidade', () => {
+  const s = C.buildExecutiveSummary(
+    [{ month: 'Jun', planned: 6, realized: 5, homologated: 5, active: true }, { month: 'Jul', planned: 13, realized: 6, homologated: 5, active: true }],
+    sprintRows.map((r, i) => ({ ...r, endDate: `2026-07-1${i}`, bugsResolved: 1 }))
+  );
+  assert.deepEqual(s.sections.map((x) => x.key), ['automacao', 'bugs', 'agilidade']);
+  assert.ok(!/NaN|Infinity|undefined/.test(JSON.stringify(s.sections)));
+});
+
+test('Resumo Executivo informa "Não houve crescimento" quando os valores se repetem', () => {
+  const flat = [{ month: 'Jun', planned: 10, realized: 5, homologated: 5, active: true }, { month: 'Jul', planned: 10, realized: 5, homologated: 5, active: true }];
+  const auto = C.buildSummarySections(flat, [])[0];
+  assert.match(auto.metrics[0].trend.text, /Não houve crescimento/);
+  assert.match(auto.conclusion, /Não houve crescimento/);
+});
+
+test('Resumo Executivo: secao de Agilidade respeita o Filtro de Sprints', () => {
+  const ag = C.buildSummarySections([], sprintRows, { sprintStartId: 's33', sprintEndId: 's35' })[2];
+  assert.match(ag.period, /Sprint 33 a Sprint 35 \(3 sprints · filtro aplicado\)/);
+  assert.equal(ag.metrics[0].value, '187 / 181');
+});

@@ -87,8 +87,8 @@
       <div class="panel-content-row panel-content-3col">
         <div class="chart-box">
           <div class="chart-box-head">
-            <h4>Evolução de testes de cada mês</h4>
-            <span class="legend"><i class="dot dot-blue"></i>Planejados <i class="dot dot-green"></i>Realizados</span>
+            <h4>Evolução acumulada de testes</h4>
+            <span class="legend"><i class="line-key line-key-dashed"></i>Planejado acumulado <i class="line-key line-key-green"></i>Realizado acumulado <i class="dot dot-pending"></i>Pendente</span>
           </div>
           <div class="chart-box-wrap"><canvas id="automationChart"></canvas></div>
         </div>
@@ -141,6 +141,7 @@
           <h2>Agilidade</h2>
           <p>Acompanhe os pontos planejados e entregues por sprint da squad.</p>
         </div>
+        <div class="sprint-filter" id="sprintFilter"></div>
       </div>
 
       <div class="metric-row" id="agilityMetrics"></div>

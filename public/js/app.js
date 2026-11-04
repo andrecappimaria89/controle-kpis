@@ -437,8 +437,74 @@ function renderBugsMetrics() {
   document.getElementById('bugsMetrics').innerHTML = cards.join('');
 }
 
+// ------------------------------ FILTRO DE SPRINTS (Agilidade) ------------------------------
+// Guardado por squad, so na tela (nao vai para o Supabase). Sem filtro = regra original (2 ultimas sprints).
+const sprintFilters = {};
+
+function currentSprintFilter() {
+  return sprintFilters[state.currentArea] || { startId: '', endId: '' };
+}
+
+/** Retorna o intervalo ativo (com metricas) ou null se o filtro nao estiver completo/valido */
+function activeSprintRange() {
+  const { startId, endId } = currentSprintFilter();
+  if (!startId || !endId) return null;
+  return window.KpiCalc.sprintRangeMetrics(currentAreaData().squad, startId, endId);
+}
+
+function renderSprintFilter() {
+  const box = document.getElementById('sprintFilter');
+  if (!box) return;
+  const list = window.KpiCalc.selectableSprints(currentAreaData().squad);
+  const filter = currentSprintFilter();
+
+  // Se uma sprint selecionada deixou de existir (removida/desmarcada), limpa o filtro
+  const ids = list.map((r) => String(r.id));
+  if ((filter.startId && !ids.includes(String(filter.startId))) || (filter.endId && !ids.includes(String(filter.endId)))) {
+    sprintFilters[state.currentArea] = { startId: '', endId: '' };
+    return renderSprintFilter();
+  }
+
+  const startIdx = filter.startId ? ids.indexOf(String(filter.startId)) : -1;
+  const option = (r, selectedId) => `<option value="${escapeHtml(r.id)}" ${String(r.id) === String(selectedId) ? 'selected' : ''}>${escapeHtml(r.sprint || '—')}</option>`;
+  const startOptions = list.map((r) => option(r, filter.startId)).join('');
+  // Sprint Fim so lista sprints a partir da Sprint Inicio (nunca anterior a ela)
+  const endOptions = list.slice(Math.max(0, startIdx)).map((r) => option(r, filter.endId)).join('');
+
+  box.innerHTML = `
+    <span class="sprint-filter-label">Sprints</span>
+    <select id="sprintStart" title="Sprint de início" ${list.length ? '' : 'disabled'}>
+      <option value="">Início</option>${startOptions}
+    </select>
+    <span class="sprint-filter-sep">até</span>
+    <select id="sprintEnd" title="Sprint fim" ${filter.startId ? '' : 'disabled'}>
+      <option value="">Fim</option>${endOptions}
+    </select>
+    ${filter.startId || filter.endId ? '<button type="button" class="sprint-filter-clear" id="sprintClear" title="Limpar filtro">✕</button>' : ''}
+  `;
+
+  const apply = (next) => {
+    sprintFilters[state.currentArea] = next;
+    renderAgilityMetrics();
+    if (state.page === 'dashboard') renderCharts();
+  };
+
+  document.getElementById('sprintStart').addEventListener('change', (e) => {
+    const startId = e.target.value;
+    let { endId } = currentSprintFilter();
+    // Se a Fim ficou antes da nova Inicio, ela e limpa
+    if (!startId || (endId && ids.indexOf(String(endId)) < ids.indexOf(String(startId)))) endId = '';
+    apply({ startId, endId });
+  });
+  document.getElementById('sprintEnd').addEventListener('change', (e) => {
+    apply({ startId: currentSprintFilter().startId, endId: e.target.value });
+  });
+  const clear = document.getElementById('sprintClear');
+  if (clear) clear.addEventListener('click', () => apply({ startId: '', endId: '' }));
+}
+
 /** Card "Taxa de Bugs Aberto por Sprint": N bug(s) > X,XX% de bugs na sprint */
-function bugsRateCard(bugsRate) {
+function bugsRateCard(bugsRate, caption = 'de bugs na sprint') {
   if (!bugsRate || bugsRate.rate === null) {
     return metricCard({ icon: '🐞', iconCls: 'orange', label: 'Taxa de Bugs por Sprint', value: '—', caption: 'Dados insuficientes' });
   }
@@ -450,7 +516,7 @@ function bugsRateCard(bugsRate) {
     iconCls,
     label: 'Taxa de Bugs por Sprint',
     value: `${bugsLabel} > ${rateText}%`,
-    caption: 'de bugs na sprint',
+    caption,
   });
 }
 
@@ -473,9 +539,22 @@ function cycleTimeCard({ days, hours }) {
 
 function renderAgilityMetrics() {
   const { squad, cycleTimeDays, cycleTimeHours } = currentAreaData();
-  const agg = window.KpiCalc.lastSprintsAggregate(squad, 2);
-  const vel = window.KpiCalc.velocity(squad, 2);
-  const bugsRate = window.KpiCalc.bugsRatePerSprint(squad);
+  renderSprintFilter();
+  const range = activeSprintRange();
+
+  // Sem filtro: regra original (2 ultimas sprints). Com filtro: mesmas regras no intervalo escolhido.
+  const agg = range
+    ? { totalPlanned: range.totalPlanned, totalDelivered: range.totalDelivered, variation: range.variation }
+    : window.KpiCalc.lastSprintsAggregate(squad, 2);
+  const vel = range ? range.velocity : window.KpiCalc.velocity(squad, 2);
+  const bugsRate = range ? range.bugsRate : window.KpiCalc.bugsRatePerSprint(squad);
+
+  const periodCaption = !range
+    ? '2 últimas sprints entregues'
+    : range.count === 1
+      ? `${range.rows[0].sprint || '—'} (1 sprint)`
+      : `${range.rows[0].sprint || '—'} a ${range.rows[range.rows.length - 1].sprint || '—'} (${range.count} sprints)`;
+  const bugsCaption = range ? `de bugs · ${periodCaption}` : 'de bugs na sprint';
 
   const ratio = agg.totalPlanned ? agg.totalDelivered / agg.totalPlanned : 0;
   let deliveryValue;
@@ -484,18 +563,18 @@ function renderAgilityMetrics() {
   let deliveryValueCls = '';
   if (ratio > 1.0005) {
     deliveryValue = formatPercent(ratio - 1, { signed: true });
-    deliveryCaption = 'acima do planejado · 2 últimas sprints entregues';
+    deliveryCaption = `acima do planejado · ${periodCaption}`;
     deliveryIconCls = 'green';
     deliveryValueCls = 'positive'; // verde no texto SOMENTE quando esta acima do planejado
   } else {
     deliveryValue = formatPercent(ratio);
-    deliveryCaption = 'entregue do planejado · 2 últimas sprints entregues';
+    deliveryCaption = `entregue do planejado · ${periodCaption}`;
     deliveryIconCls = ratio >= 0.8 ? 'green' : ratio >= 0.5 ? 'orange' : 'red';
   }
 
   const cards = [
-    metricCard({ icon: '📌', iconCls: 'blue', label: 'Pontos Planejados', value: formatInt(agg.totalPlanned), caption: '2 últimas sprints entregues' }),
-    metricCard({ icon: '✅', iconCls: 'green', label: 'Pontos Entregues', value: formatInt(agg.totalDelivered), caption: '2 últimas sprints entregues' }),
+    metricCard({ icon: '📌', iconCls: 'blue', label: 'Pontos Planejados', value: formatInt(agg.totalPlanned), caption: periodCaption }),
+    metricCard({ icon: '✅', iconCls: 'green', label: 'Pontos Entregues', value: formatInt(agg.totalDelivered), caption: periodCaption }),
     metricCard({
       icon: '🎯',
       iconCls: deliveryIconCls,
@@ -504,8 +583,8 @@ function renderAgilityMetrics() {
       caption: deliveryCaption,
       valueCls: deliveryValueCls,
     }),
-    metricCard({ icon: '⚡', iconCls: 'blue', label: 'Velocity', value: vel === null ? '—' : formatInt(Math.round(vel)), caption: '2 últimas sprints entregues' }),
-    bugsRateCard(bugsRate),
+    metricCard({ icon: '⚡', iconCls: 'blue', label: 'Velocity', value: vel === null ? '—' : formatInt(Math.round(vel)), caption: periodCaption }),
+    bugsRateCard(bugsRate, bugsCaption),
     cycleTimeCard({ days: cycleTimeDays, hours: cycleTimeHours }),
   ];
   document.getElementById('agilityMetrics').innerHTML = cards.join('');
@@ -624,16 +703,111 @@ function renderCharts() {
     },
   };
 
+  // ------ Grafico de linhas: Planejado x Realizado ACUMULADO (Automacao) ------
+  // Usa os valores acumulados exatamente como cadastrados na Tabela 1 (nenhum calculo novo).
+  // Mes sem lancamento (vazio ou desmarcado) fica sem ponto, em vez de aparecer como zero.
+  const cumulativeSeries = (field) => (automation || []).map((r) => (window.KpiCalc.isRowActive(r) && window.KpiCalc.isNum(r[field]) ? toNum(r[field]) : null));
+  const cumPlanned = cumulativeSeries('planned');
+  const cumRealized = cumulativeSeries('realized');
+  const pendingAt = (i) => (cumPlanned[i] === null || cumRealized[i] === null ? null : cumPlanned[i] - cumRealized[i]);
+
+  // Rotulo da diferenca (pendente) entre as duas linhas e aviso de "sem lancamento"
+  const automationGapPlugin = {
+    id: 'automationGap',
+    afterDatasetsDraw(chart) {
+      const { ctx } = chart;
+      const m0 = chart.getDatasetMeta(0);
+      const m1 = chart.getDatasetMeta(1);
+      ctx.save();
+      ctx.font = '700 11px Inter, system-ui, sans-serif';
+      cumPlanned.forEach((_, i) => {
+        const pend = pendingAt(i);
+        const a = m0.data[i];
+        const b = m1.data[i];
+        if (pend === null) {
+          if (cumPlanned[i] === null && cumRealized[i] === null) {
+            ctx.fillStyle = '#9aa1b2';
+            ctx.textAlign = 'center';
+            ctx.font = 'italic 11px Inter, system-ui, sans-serif';
+            ctx.fillText('sem lançamento', chart.scales.x.getPixelForValue(i), chart.scales.y.getPixelForValue(0) - 8);
+            ctx.font = '700 11px Inter, system-ui, sans-serif';
+          }
+          return;
+        }
+        if (pend === 0 || !a || !b) return;
+        ctx.fillStyle = pend > 0 ? '#dc2626' : '#16a34a';
+        ctx.textAlign = 'left';
+        ctx.fillText(pend > 0 ? `−${formatInt(pend)}` : `+${formatInt(-pend)}`, a.x + 8, (a.y + b.y) / 2 + 4);
+      });
+      ctx.restore();
+    },
+  };
+
   charts.automation = new Chart(autoCtx, {
-    type: 'bar',
+    type: 'line',
     data: {
       labels: automation.map((r) => r.month),
       datasets: [
-        { label: 'Planejados', data: window.KpiCalc.automationDeltaSeries(automation, 'planned').map((v) => v ?? 0), backgroundColor: '#2563eb', borderRadius: 6 },
-        { label: 'Realizados', data: window.KpiCalc.automationDeltaSeries(automation, 'realized').map((v) => v ?? 0), backgroundColor: '#16a34a', borderRadius: 6 },
+        {
+          label: 'Planejado acumulado',
+          data: cumPlanned,
+          borderColor: '#2563eb',
+          borderDash: [6, 4],
+          borderWidth: 2,
+          pointRadius: 4,
+          pointBackgroundColor: '#2563eb',
+          tension: 0,
+          spanGaps: false,
+          fill: { target: '+1', above: 'rgba(220, 38, 38, 0.12)', below: 'rgba(22, 163, 74, 0.12)' },
+        },
+        {
+          label: 'Realizado acumulado',
+          data: cumRealized,
+          borderColor: '#16a34a',
+          borderWidth: 2,
+          pointRadius: 4,
+          pointStyle: 'rectRot',
+          pointBackgroundColor: '#16a34a',
+          tension: 0,
+          spanGaps: false,
+          fill: false,
+        },
       ],
     },
-    options: commonOptions,
+    options: {
+      responsive: true,
+      maintainAspectRatio: false,
+      layout: { padding: { top: 26, right: 28 } },
+      interaction: { mode: 'index', intersect: false },
+      plugins: {
+        legend: { display: false },
+        datalabels: {
+          display: (c) => c.dataset.data[c.dataIndex] !== null,
+          align: (c) => (c.datasetIndex === 0 ? 'top' : 'bottom'),
+          anchor: 'center',
+          offset: 6,
+          clip: false,
+          color: '#374151',
+          font: { weight: '700', size: 11 },
+          formatter: (value) => formatInt(value),
+        },
+        tooltip: {
+          callbacks: {
+            label: (c) => ` ${c.dataset.label}: ${c.parsed.y === null ? 'sem lançamento' : formatInt(c.parsed.y)}`,
+            footer: (items) => {
+              const pend = pendingAt(items[0].dataIndex);
+              if (pend === null) return 'Sem lançamento';
+              return pend > 0 ? `Pendente: ${formatInt(pend)}` : pend < 0 ? `Acima do planejado: ${formatInt(-pend)}` : 'Sem pendência';
+            },
+          },
+        },
+      },
+      scales: {
+        x: { grid: { display: false } },
+        y: { beginAtZero: true, grace: '10%', grid: { color: '#eef0f6' } },
+      },
+    },
+    plugins: [automationGapPlugin],
   });
 
   charts.bugs = new Chart(bugsCtx, {
@@ -699,7 +873,14 @@ function renderCharts() {
   });
 
   // ------ Gráfico de barras: Pontos Planejados x Pontos Entregues (Agilidade) ------
-  const activeSquad = (squad || []).filter((r) => window.KpiCalc.isRowActive(r));
+  let activeSquad = (squad || []).filter((r) => window.KpiCalc.isRowActive(r));
+  // Filtro de Sprints: o grafico mostra apenas as sprints do intervalo selecionado
+  const chartRange = activeSprintRange();
+  if (chartRange) {
+    const i = activeSquad.findIndex((r) => String(r.id) === String(chartRange.rows[0].id));
+    const j = activeSquad.findIndex((r) => String(r.id) === String(chartRange.rows[chartRange.rows.length - 1].id));
+    if (i >= 0 && j >= i) activeSquad = activeSquad.slice(i, j + 1);
+  }
 
   const squadLabels = activeSquad.map((r) => r.sprint || '—');
   charts.agility = new Chart(agilityCtx, {
@@ -1167,32 +1348,53 @@ function renderExecutiveSummaryContent(summary) {
     ? '<p class="summary-empty">Sem período anterior para comparação.</p>'
     : '';
 
-  const positivesHtml = summary.positives.length
-    ? summary.positives.map((i) => summaryItemHtml(i, 'positive')).join('')
-    : '<div class="summary-empty">Nenhum destaque positivo relevante neste período.</div>';
-
-  const attentionsHtml = summary.attentions.length
-    ? summary.attentions.map((i) => summaryItemHtml(i, 'negative')).join('')
-    : '<div class="summary-empty">Nenhum ponto de atenção relevante neste período.</div>';
-
   const actionsHtml = summary.actions.length
     ? summary.actions.map((a) => actionItemHtml(a)).join('')
     : '<div class="summary-empty">Nenhuma ação necessária no momento.</div>';
 
+  const sectionsHtml = (summary.sections || []).map((sec) => summarySectionHtml(sec)).join('');
+
   body.innerHTML = `
     <div class="summary-overall">${escapeHtml(summary.overallSentence)}</div>
     ${noPrevHtml}
-    <div class="summary-section">
-      <div class="summary-section-title">Destaques Positivos</div>
-      ${positivesHtml}
-    </div>
-    <div class="summary-section">
-      <div class="summary-section-title">Pontos de Atenção</div>
-      ${attentionsHtml}
-    </div>
-    <div class="summary-section">
+    <div class="summary-segments">${sectionsHtml}</div>
+    <div class="summary-section summary-actions">
       <div class="summary-section-title">Ações Recomendadas</div>
       ${actionsHtml}
+    </div>
+  `;
+}
+
+function trendChipHtml(trend) {
+  if (!trend) return '';
+  const cls = trend.dir === 'none' ? 'none' : trend.good === true ? 'good' : trend.good === false ? 'bad' : 'flat';
+  const symbol = trend.dir === 'up' ? '▲' : trend.dir === 'down' ? '▼' : trend.dir === 'flat' ? '■' : '•';
+  return `<div class="summary-trend ${cls}"><span class="summary-trend-symbol">${symbol}</span>${escapeHtml(trend.text)}</div>`;
+}
+
+function summarySectionHtml(sec) {
+  const rows = sec.metrics.length
+    ? sec.metrics.map((m) => `
+        <div class="summary-metric">
+          <div class="summary-metric-main">
+            <span class="summary-metric-label">${escapeHtml(m.label)}</span>
+            <span class="summary-metric-value">${escapeHtml(m.value)}</span>
+          </div>
+          ${m.detail ? `<div class="summary-metric-detail">${escapeHtml(m.detail)}</div>` : ''}
+          ${trendChipHtml(m.trend)}
+        </div>`).join('')
+    : '<div class="summary-empty">Sem dados cadastrados.</div>';
+  return `
+    <div class="summary-segment seg-${sec.key}">
+      <div class="summary-segment-head">
+        <span class="summary-segment-icon">${sec.icon}</span>
+        <div>
+          <div class="summary-segment-title">${escapeHtml(sec.title)}</div>
+          <div class="summary-segment-period">${escapeHtml(sec.period)}</div>
+        </div>
+      </div>
+      <div class="summary-segment-body">${rows}</div>
+      <div class="summary-segment-conclusion">${escapeHtml(sec.conclusion)}</div>
     </div>
   `;
 }
@@ -1206,12 +1408,15 @@ function executiveSummaryToPlainText(summary) {
   lines.push(summary.overallSentence);
   if (summary.noPreviousPeriod) lines.push('(Sem período anterior para comparação.)');
   lines.push('');
-  lines.push('DESTAQUES POSITIVOS');
-  (summary.positives.length ? summary.positives.map((i) => `- ${i.text}`) : ['- Nenhum destaque positivo relevante.']).forEach((l) => lines.push(l));
-  lines.push('');
-  lines.push('PONTOS DE ATENÇÃO');
-  (summary.attentions.length ? summary.attentions.map((i) => `- ${i.text}`) : ['- Nenhum ponto de atenção relevante.']).forEach((l) => lines.push(l));
-  lines.push('');
+  (summary.sections || []).forEach((sec) => {
+    lines.push(`${sec.title.toUpperCase()} — ${sec.period}`);
+    sec.metrics.forEach((m) => {
+      lines.push(`- ${m.label}: ${m.value}${m.detail ? ` (${m.detail})` : ''}`);
+      if (m.trend) lines.push(`    ${m.trend.text}`);
+    });
+    lines.push(`  > ${sec.conclusion}`);
+    lines.push('');
+  });
   lines.push('AÇÕES RECOMENDADAS');
   (summary.actions.length ? summary.actions.map((a) => `- ${a}`) : ['- Nenhuma ação necessária.']).forEach((l) => lines.push(l));
   return lines.join('\n');
@@ -1221,7 +1426,9 @@ let lastExecutiveSummary = null;
 
 function openExecutiveSummary() {
   const { automation, squad } = currentAreaData();
-  lastExecutiveSummary = window.KpiCalc.buildExecutiveSummary(automation, squad);
+  const { startId, endId } = currentSprintFilter();
+  // A secao de Agilidade respeita o Filtro de Sprints, se estiver aplicado
+  lastExecutiveSummary = window.KpiCalc.buildExecutiveSummary(automation, squad, { sprintStartId: startId, sprintEndId: endId });
   renderExecutiveSummaryContent(lastExecutiveSummary);
 
   const overlay = document.getElementById('execSummaryOverlay');
