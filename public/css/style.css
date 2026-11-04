@@ -889,3 +889,135 @@ main {
 .line-key-dashed { border-top: 2px dashed var(--blue); }
 .line-key-green { border-top: 2px solid var(--green); }
 .dot-pending { background: rgba(220, 38, 38, 0.25); border-radius: 2px; }
+
+/* ============================================================================
+   MELHORIAS EXECUTIVAS: veredito, status, Visao Geral, metas, medidor de saude
+   ============================================================================ */
+.sr-only { position: absolute; width: 1px; height: 1px; padding: 0; margin: -1px; overflow: hidden; clip: rect(0, 0, 0, 0); border: 0; }
+
+:root {
+  --plan: #93c5fd;
+  --real: #1d4ed8;
+  --teal: #0d9488;
+  --gray: #94a3b8;
+  --yellow: #ca8a04;
+  --yellow-light: #fef9c3;
+}
+
+/* ---- status (verde / amarelo / vermelho) - sempre com icone + texto ---- */
+.status-pill {
+  display: inline-flex; align-items: center; gap: 6px;
+  padding: 4px 10px; border-radius: 999px;
+  font-size: 12px; font-weight: 700; white-space: nowrap;
+  background: var(--surface-2); color: var(--text-muted); border: 1px solid var(--border);
+}
+.status-pill-icon { font-size: 9px; line-height: 1; }
+.status-pill.good { background: var(--green-light); color: #166534; border-color: #bbf7d0; }
+.status-pill.warn { background: var(--yellow-light); color: #854d0e; border-color: #fde68a; }
+.status-pill.bad  { background: var(--red-light); color: #991b1b; border-color: #fecaca; }
+.status-dot { display: inline-block; width: 9px; height: 9px; border-radius: 50%; background: var(--text-faint); vertical-align: middle; }
+.status-dot.good { background: var(--green); }
+.status-dot.warn { background: var(--yellow); border-radius: 2px; transform: rotate(45deg); }
+.status-dot.bad  { background: var(--red); border-radius: 1px; }
+
+/* ---- faixa de veredito ---- */
+.verdict {
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-lg);
+  box-shadow: var(--shadow-sm);
+  padding: 20px 22px;
+  margin-bottom: 22px;
+}
+.verdict-head { display: flex; justify-content: space-between; align-items: flex-start; gap: 16px; flex-wrap: wrap; margin-bottom: 16px; }
+.verdict-title { font-size: 20px; font-weight: 800; color: var(--text); margin: 0; }
+.verdict-sub { font-size: 13px; color: var(--text-muted); margin: 4px 0 0; }
+.verdict-head > .status-pill { font-size: 13px; padding: 6px 14px; }
+.verdict-grid { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 14px; }
+.verdict-tile {
+  border: 1px solid var(--border);
+  border-top: 4px solid var(--border);
+  border-radius: 0 0 var(--radius-md) var(--radius-md);
+  padding: 14px 16px;
+  background: var(--surface-2);
+}
+.verdict-tile.good { border-top-color: var(--green); }
+.verdict-tile.warn { border-top-color: var(--yellow); }
+.verdict-tile.bad  { border-top-color: var(--red); }
+.verdict-tile-label { font-size: 12px; font-weight: 700; text-transform: uppercase; letter-spacing: .03em; color: var(--text-muted); }
+.verdict-tile-value { font-family: var(--font-header, inherit); font-size: 34px; font-weight: 800; color: var(--text); line-height: 1.15; margin: 6px 0 8px; }
+.verdict-tile-status { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.verdict-tile-target { font-size: 12px; color: var(--text-muted); font-weight: 600; }
+.verdict-tile-detail { font-size: 12.5px; color: var(--text); margin-top: 8px; min-height: 1em; }
+.verdict-tile-period { font-size: 12px; color: var(--text-muted); margin-top: 4px; }
+
+/* ---- Visao Geral ---- */
+.area-tab-overview { font-weight: 700; color: #fff; border-right: 1px solid rgba(255,255,255,0.25); margin-right: 6px; }
+.ov-legend { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; margin-bottom: 12px; }
+.ov-legend-hint { font-size: 12.5px; color: var(--text-muted); margin-left: 6px; }
+.ov-table { width: 100%; border-collapse: separate; border-spacing: 0; font-size: 14px; }
+.ov-table th, .ov-table td { padding: 12px 14px; text-align: left; border-bottom: 1px solid var(--border); white-space: nowrap; }
+.ov-table thead th { font-size: 12px; font-weight: 800; text-transform: uppercase; letter-spacing: .03em; color: var(--text-muted); background: var(--surface-2); vertical-align: bottom; }
+.ov-th-sub { display: block; font-size: 11px; font-weight: 500; text-transform: none; letter-spacing: 0; color: var(--text-faint); margin-top: 2px; }
+.ov-row { cursor: pointer; transition: background .12s ease; }
+.ov-row:hover, .ov-row:focus { background: #f1f5ff; outline: none; }
+.ov-squad { font-weight: 800; color: var(--text); }
+.ov-cell .status-dot { margin-right: 8px; }
+.ov-value { font-weight: 700; color: var(--text); font-variant-numeric: tabular-nums; }
+.ov-cell.bad .ov-value { color: #991b1b; }
+.ov-cell.warn .ov-value { color: #854d0e; }
+.ov-total th, .ov-total td { font-weight: 800; background: var(--surface-2); border-bottom: none; color: var(--text); }
+
+/* ---- Metas (Cadastro) ---- */
+.targets-hint { font-size: 13px; color: var(--text-muted); margin: 0 0 14px; padding: 0 20px; display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
+.targets-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(210px, 1fr)); gap: 14px; padding: 0 20px 20px; }
+.target-field { display: flex; flex-direction: column; gap: 6px; border: 1px solid var(--border); border-radius: var(--radius-md); padding: 12px 14px; background: var(--surface-2); }
+.target-label { font-size: 13px; font-weight: 700; color: var(--text); }
+.target-input-row { display: flex; align-items: center; gap: 8px; }
+.target-input { width: 100px; padding: 8px 10px; border: 1px solid var(--border); border-radius: var(--radius-sm); font: inherit; font-size: 15px; font-weight: 700; background: var(--surface); }
+.target-input:focus { outline: 2px solid var(--blue-light); border-color: var(--blue); }
+.target-unit { font-size: 13px; color: var(--text-muted); font-weight: 600; }
+.target-help { font-size: 12px; color: var(--text-faint); }
+.table-card.collapsed .targets-grid, .table-card.collapsed .targets-hint { display: none; }
+
+/* ---- medidor de saude (substitui a rosca) ---- */
+.health-meter { padding: 6px 4px 4px; display: flex; flex-direction: column; gap: 10px; }
+.health-value { font-family: var(--font-header, inherit); font-size: 44px; font-weight: 800; color: var(--text); line-height: 1; }
+.health-sub { font-size: 12.5px; color: var(--text-muted); }
+.health-bar { position: relative; height: 14px; border-radius: 999px; background: var(--surface-2); border: 1px solid var(--border); margin: 18px 0 4px; }
+.health-bar-fill { height: 100%; border-radius: 999px; background: var(--gray); }
+.health-bar-fill.good { background: var(--green); }
+.health-bar-fill.warn { background: var(--yellow); }
+.health-bar-fill.bad { background: var(--red); }
+.health-bar-target { position: absolute; top: -6px; bottom: -6px; width: 2px; background: var(--text); }
+.health-bar-target span { position: absolute; bottom: 100%; transform: translateX(-50%); font-size: 11px; font-weight: 700; color: var(--text); white-space: nowrap; margin-bottom: 2px; }
+.health-split { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; margin-top: 6px; }
+.health-split > div { background: var(--surface-2); border: 1px solid var(--border); border-radius: var(--radius-md); padding: 10px 12px; display: flex; flex-direction: column; }
+.health-split-num { font-size: 22px; font-weight: 800; color: var(--text); }
+.health-split-num.warn { color: var(--orange); }
+.health-split-label { font-size: 12px; color: var(--text-muted); }
+.health-empty { font-size: 13px; color: var(--text-faint); font-style: italic; padding: 30px 0; text-align: center; }
+
+/* ---- legendas e pequenos textos ---- */
+.dot-plan { background: var(--plan); }
+.dot-real { background: var(--real); }
+.dot-teal { background: var(--teal); }
+.dot-gray { background: var(--gray); }
+.line-key-plan { border-top: 2px dashed #60a5fa; }
+.line-key-real { border-top: 2px solid var(--real); }
+.line-key-backlog { border-top: 2px solid #ea580c; }
+.line-key-target { border-top: 2px dashed #64748b; }
+.metric-icon.teal { background: #ccfbf1; }
+.metric-icon.gray { background: #f1f5f9; }
+.metric-unit { font-size: 13px; font-weight: 600; color: var(--text-muted); }
+.kpi-period { font-size: 12px; color: var(--text-muted); margin-top: 4px; }
+.btn:disabled { opacity: .45; cursor: not-allowed; }
+
+@media (max-width: 1000px) {
+  .verdict-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+}
+@media (max-width: 640px) {
+  .verdict-grid { grid-template-columns: 1fr; }
+  .verdict-tile-value { font-size: 28px; }
+}
+.rate-yellow { color: var(--yellow) !important; }

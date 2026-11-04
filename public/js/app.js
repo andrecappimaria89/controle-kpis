@@ -8,12 +8,12 @@ const MONTH_CYCLE = ['Jan', 'Fev', 'Mar', 'Abr', 'Mai', 'Jun', 'Jul', 'Ago', 'Se
 const DEFAULT_KPI_CONFIG = {
   kpi1: {
     title: 'Crescimento Mensal da Automação',
-    description: 'Compara o mês atual com o mês anterior: quantidade de diferença e o percentual real de variação.',
+    description: 'Automações criadas no mês, comparadas ao planejado do mês e ao mês anterior.',
     type: 'Mensal',
   },
   kpi3: {
     title: 'Eficiência vs Planejamento Mensal',
-    description: 'Variação percentual da eficiência (Realizado ÷ Planejado) do mês atual em relação ao mês anterior.',
+    description: 'Diferença, em pontos percentuais, da eficiência (Realizado ÷ Planejado) do mês atual em relação ao mês anterior.',
     type: 'Geral',
   },
   kpi5: {
@@ -88,15 +88,34 @@ function buildDefaultState() {
       cycleTimeDays: 2,
       cycleTimeHours: 3,
       kpis: JSON.parse(JSON.stringify(DEFAULT_KPI_CONFIG)),
+      targets: { ...window.KpiCalc.DEFAULT_TARGETS },
+      lastUpdated: null,
     };
   });
   return { currentArea: AREA_NAMES[0], page: 'dashboard', data };
 }
 
+// Paleta com significado UNICO em todo o site:
+//  azul claro = planejado · azul forte = realizado/entregue
+//  laranja = bug aberto · verde-azulado = bug resolvido · cinza = cancelado
+//  verde/amarelo/vermelho = SOMENTE status (meta, melhora/piora)
+const COLORS = {
+  plan: '#93c5fd',
+  planLine: '#60a5fa',
+  real: '#1d4ed8',
+  bugOpen: '#f97316',
+  bugResolved: '#0d9488',
+  bugCancelled: '#94a3b8',
+  backlog: '#ea580c',
+  target: '#64748b',
+  good: '#16a34a',
+  bad: '#dc2626',
+};
+
 // ------------------------------- ESTADO GLOBAL ------------------------------
 let state = buildDefaultState();
 let areaIdByName = {}; // preenchido quando o Supabase esta configurado
-let charts = { automation: null, bugs: null, homologation: null, agility: null };
+let charts = { automation: null, bugs: null, backlog: null, agility: null };
 
 /** Controla se titulo/descricao dos KPIs estao editaveis (fica travado por padrao) */
 let kpiEditMode = false;
@@ -181,6 +200,7 @@ function repairAreaData() {
         kpis: JSON.parse(JSON.stringify(DEFAULT_KPI_CONFIG)),
       };
     }
+    if (!state.data[name].targets) state.data[name].targets = { ...window.KpiCalc.DEFAULT_TARGETS };
   });
   if (!AREA_NAMES.includes(state.currentArea)) {
     state.currentArea = AREA_NAMES[0];
@@ -231,10 +251,19 @@ function hydrateStateFromSupabase(remote) {
   const { areas, automation, squad, kpiConfigs } = remote;
   areaIdByName = {};
   const cycleTimeByName = {};
+  const targetsByName = {};
   areas.forEach((a) => {
     areaIdByName[a.name] = a.id;
     cycleTimeByName[a.name] = { days: a.cycle_time_days ?? '', hours: a.cycle_time_hours ?? '' };
+    targetsByName[a.name] = a.targets && typeof a.targets === 'object' ? a.targets : null;
   });
+  // Data da ultima atualizacao de cada area = maior updated_at entre as linhas dela
+  const lastUpdatedById = {};
+  [...(automation || []), ...(squad || [])].forEach((r) => {
+    if (!r.updated_at) return;
+    if (!lastUpdatedById[r.area_id] || r.updated_at > lastUpdatedById[r.area_id]) lastUpdatedById[r.area_id] = r.updated_at;
+  });
+  const previousLocal = window.DataStore.localLoad();
 
   const data = {};
   AREA_NAMES.forEach((name) => {
@@ -279,6 +308,11 @@ function hydrateStateFromSupabase(remote) {
       cycleTimeDays: cycleTimeByName[name] ? cycleTimeByName[name].days : '',
       cycleTimeHours: cycleTimeByName[name] ? cycleTimeByName[name].hours : '',
       kpis,
+      // Sem a coluna "targets" no banco (migration nao rodada) usa as metas guardadas localmente
+      targets: targetsByName[name]
+        || (previousLocal && previousLocal.data && previousLocal.data[name] && previousLocal.data[name].targets)
+        || { ...window.KpiCalc.DEFAULT_TARGETS },
+      lastUpdated: lastUpdatedById[areaId] || null,
     };
   });
 
@@ -297,6 +331,11 @@ let autosaveInFlight = false;
  */
 function scheduleAutosave() {
   state.__dirty = true; // marca que ha alteracoes ainda nao confirmadas no Supabase
+  if (!window.DataStore.IS_SUPABASE_CONFIGURED) {
+    // modo local: a "ultima atualizacao" e o momento desta edicao
+    if (state.data[state.currentArea]) state.data[state.currentArea].lastUpdated = new Date().toISOString();
+    renderUpdatedAt();
+  }
   window.DataStore.localSave(state); // rede de seguranca imediata, sempre
 
   if (!window.DataStore.IS_SUPABASE_CONFIGURED) return;
@@ -338,10 +377,19 @@ async function persistState(opts = {}) {
         );
       }
 
+      let targetsMissingColumn = false;
       for (const name of AREA_NAMES) {
         const areaId = areaIdByName[name];
         const areaData = state.data[name];
-        await window.DataStore.saveAreaData(areaId, name, areaData.automation, areaData.squad, { days: areaData.cycleTimeDays, hours: areaData.cycleTimeHours }, areaData.kpis);
+        const result = await window.DataStore.saveAreaData(areaId, name, areaData.automation, areaData.squad, { days: areaData.cycleTimeDays, hours: areaData.cycleTimeHours }, areaData.kpis, areaData.targets);
+        if (result && result.targetsMissingColumn) targetsMissingColumn = true;
+      }
+      const savedAt = new Date().toISOString();
+      AREA_NAMES.forEach((name) => { state.data[name].lastUpdated = savedAt; });
+      renderUpdatedAt();
+      if (targetsMissingColumn && !persistState._warnedTargets) {
+        persistState._warnedTargets = true;
+        showToast('Metas salvas só neste navegador: rode a migration supabase/migration_metas_por_squad.sql para gravá-las no Supabase.', 'error');
       }
 
       // sincronizacao completa: nao ha mais nada pendente para reenviar
@@ -359,6 +407,10 @@ async function persistState(opts = {}) {
     }
   }
 
+  const savedAt = new Date().toISOString();
+  AREA_NAMES.forEach((name) => { state.data[name].lastUpdated = savedAt; });
+  window.DataStore.localSave(state);
+  renderUpdatedAt();
   if (!silent) showToast('Alterações salvas localmente (Supabase não configurado).', 'success');
   return true;
 }
@@ -367,17 +419,51 @@ async function persistState(opts = {}) {
 function renderAreaTabs() {
   const nav = document.getElementById('areaTabs');
   nav.innerHTML = '';
+  // Aba "Visao Geral": compara todas as squads (somente no Dashboard)
+  const ov = document.createElement('button');
+  ov.className = `area-tab area-tab-overview${state.view === 'overview' ? ' active' : ''}`;
+  ov.textContent = 'Visão Geral';
+  ov.addEventListener('click', () => {
+    state.view = 'overview';
+    if (state.page !== 'dashboard') setPage('dashboard');
+    renderAreaTabs();
+    applyView();
+  });
+  nav.appendChild(ov);
+
   AREA_NAMES.forEach((name) => {
     const btn = document.createElement('button');
-    btn.className = `area-tab${name === state.currentArea ? ' active' : ''}`;
+    btn.className = `area-tab${state.view !== 'overview' && name === state.currentArea ? ' active' : ''}`;
     btn.textContent = name;
-    btn.addEventListener('click', () => {
-      state.currentArea = name;
-      renderAreaTabs();
-      renderAll();
-    });
+    btn.addEventListener('click', () => selectArea(name));
     nav.appendChild(btn);
   });
+}
+
+function selectArea(name) {
+  state.currentArea = name;
+  state.view = 'squad';
+  renderAreaTabs();
+  applyView();
+  renderAll();
+  window.scrollTo({ top: 0, behavior: 'smooth' });
+}
+
+/** Mostra a Visao Geral ou o dashboard da squad; botoes de squad ficam desativados na Visao Geral */
+function applyView() {
+  const overview = state.view === 'overview';
+  const ovPanel = document.getElementById('overviewPanel');
+  const squadDash = document.getElementById('squadDashboard');
+  if (ovPanel) ovPanel.style.display = overview ? '' : 'none';
+  if (squadDash) squadDash.style.display = overview ? 'none' : '';
+  ['execSummaryBtn', 'editKpisBtn'].forEach((id) => {
+    const b = document.getElementById(id);
+    if (!b) return;
+    b.disabled = overview;
+    b.title = overview ? 'Selecione uma squad para usar esta opção' : '';
+  });
+  if (overview) renderOverview();
+  else if (state.page === 'dashboard') { renderCharts(); renderKpis(); }
 }
 
 // ------------------------------ RENDER: METRIC CARDS --------------------------
@@ -404,16 +490,28 @@ function renderAutomationMetrics() {
     const lastH = toNum(filledMonths[filledMonths.length - 1].homologated) || 0;
     const prevH = toNum(filledMonths[filledMonths.length - 2].homologated) || 0;
     const diff = lastH - prevH;
-    if (diff > 0) healthBadge = `<span class="metric-trend up">▲ +${formatInt(diff)}</span> `;
-    else if (diff < 0) healthBadge = `<span class="metric-trend down">▼ ${formatInt(diff)}</span> `;
-    else healthBadge = `<span class="metric-trend neutral">■ +0</span> `;
+    const tip = 'Automações homologadas a mais/a menos que no mês anterior';
+    if (diff > 0) healthBadge = `<span class="metric-trend up" title="${tip}">▲ +${formatInt(diff)}</span> `;
+    else if (diff < 0) healthBadge = `<span class="metric-trend down" title="${tip}">▼ ${formatInt(diff)}</span> `;
+    else healthBadge = `<span class="metric-trend neutral" title="${tip}">■ +0</span> `;
   }
 
+  const lastMonthName = filledMonths.length ? filledMonths[filledMonths.length - 1].month : null;
+  const accCaption = lastMonthName ? `📅 Acumulado até ${lastMonthName}` : 'Sem meses cadastrados';
+  const healthRate = totals.realized ? Math.min(totals.homologated / totals.realized, 1) : null;
   const cards = [
-    metricCard({ icon: '📋', iconCls: 'blue', label: 'Total Automações planejadas', value: formatInt(totals.planned), caption: 'Automações planejadas' }),
-    metricCard({ icon: '✅', iconCls: 'green', label: 'Total Automações Realizadas', value: formatInt(totals.realized), caption: 'Automações realizadas' }),
-    metricCard({ icon: '%', iconCls: 'blue', label: '% Geral automatizado realizado', value: formatPercent(overallPct), caption: 'Percentual do planejado' }),
-    metricCard({ icon: '🛡️', iconCls: 'green', label: 'Saúde da Automação', value: `${healthBadge}${formatInt(totals.homologated)}`, caption: 'Automações homologadas', cardCls: 'tint-green' }),
+    metricCard({ icon: '📋', iconCls: 'blue', label: 'Total Automações planejadas', value: formatInt(totals.planned), caption: accCaption }),
+    metricCard({ icon: '✅', iconCls: 'blue', label: 'Total Automações Realizadas', value: formatInt(totals.realized), caption: accCaption }),
+    metricCard({ icon: '%', iconCls: 'blue', label: '% Geral automatizado realizado', value: formatPercent(overallPct), caption: `do planejado · ${accCaption}` }),
+    // Saude: mesma unidade (%) e mesma base do medidor "Saude das Automacoes"
+    metricCard({
+      icon: '🛡️',
+      iconCls: 'green',
+      label: 'Saúde da Automação',
+      value: `${healthBadge}${healthRate === null ? '—' : formatPercent(healthRate)}`,
+      caption: `${formatInt(totals.homologated)} de ${formatInt(totals.realized)} homologadas${lastMonthName ? ` · 📅 ${lastMonthName}` : ''}`,
+      cardCls: 'tint-green',
+    }),
   ];
   document.getElementById('automationMetrics').innerHTML = cards.join('');
 }
@@ -427,14 +525,245 @@ function renderBugsMetrics() {
     .filter((r) => window.KpiCalc.isRowActive(r))
     .reduce((a, r) => a + (toNum(r.bugsCancelled) || 0), 0);
   const backlog = totalOpened - totalResolved - totalCancelled;
+  const period = filled.length
+    ? `📅 Todas as sprints (${filled.length}) · até ${filled[filled.length - 1].sprint || 'a mais recente'}`
+    : 'Sem sprints com bugs cadastrados';
+  const sc = currentScorecard();
 
   const cards = [
-    metricCard({ icon: '🐛', iconCls: 'orange', label: 'Total de Bugs Abertos', value: formatInt(totalOpened), caption: 'Bugs em aberto' }),
-    metricCard({ icon: '✅', iconCls: 'green', label: 'Total de Bugs Resolvidos', value: formatInt(totalResolved), caption: 'Bugs resolvidos' }),
-    metricCard({ icon: '🚫', iconCls: 'blue', label: 'Total de Bugs Cancelados', value: formatInt(totalCancelled), caption: 'Bugs cancelados' }),
-    metricCard({ icon: '⚠️', iconCls: backlog > 0 ? 'red' : 'green', label: 'Backlog Atual', value: formatInt(backlog), caption: 'Bugs pendentes' }),
+    metricCard({ icon: '🐛', iconCls: 'orange', label: 'Total de Bugs Abertos', value: formatInt(totalOpened), caption: period }),
+    metricCard({ icon: '✅', iconCls: 'teal', label: 'Total de Bugs Resolvidos', value: formatInt(totalResolved), caption: period }),
+    metricCard({ icon: '🚫', iconCls: 'gray', label: 'Total de Bugs Cancelados', value: formatInt(totalCancelled), caption: period }),
+    metricCard({
+      icon: '⚠️',
+      iconCls: sc.items.backlog.status === 'good' ? 'green' : sc.items.backlog.status === 'warn' ? 'orange' : 'red',
+      label: 'Backlog Atual',
+      value: formatInt(backlog),
+      caption: `bugs pendentes · ${formatTarget(sc.items.backlog)}`,
+    }),
   ];
   document.getElementById('bugsMetrics').innerHTML = cards.join('');
+}
+
+// ------------------------------ STATUS / METAS (helpers) ------------------------------
+const STATUS_TEXT = { good: 'Na meta', warn: 'Perto da meta', bad: 'Fora da meta', none: 'Sem dados' };
+const STATUS_ICON = { good: '●', warn: '▲', bad: '■', none: '○' };
+
+function statusPill(status, text) {
+  return `<span class="status-pill ${status}"><span class="status-pill-icon" aria-hidden="true">${STATUS_ICON[status]}</span>${escapeHtml(text || STATUS_TEXT[status])}</span>`;
+}
+
+/** Formata o valor de um indicador do scorecard (percentuais chegam de 0 a 100) */
+function formatScoreValue(item) {
+  if (item.value === null || item.value === undefined) return '—';
+  if (item.key === 'backlog') return `${formatInt(item.value)} ${Math.abs(item.value) === 1 ? 'bug' : 'bugs'}`;
+  if (item.key === 'bugRate') return formatPercent(item.value / 100, { decimals: 2 });
+  return formatPercent(item.value / 100);
+}
+
+function formatTarget(item) {
+  const op = item.higherIsBetter ? '≥' : '≤';
+  if (item.key === 'backlog') return `Meta ${op} ${formatInt(item.target)} bugs`;
+  return `Meta ${op} ${formatPercent(item.target / 100, { decimals: item.key === 'bugRate' ? 2 : 0 })}`;
+}
+
+function formatDateTime(iso) {
+  if (!iso) return null;
+  const d = new Date(iso);
+  if (Number.isNaN(d.getTime())) return null;
+  const date = d.toLocaleDateString('pt-BR', { day: '2-digit', month: '2-digit', year: 'numeric' });
+  const time = d.toLocaleTimeString('pt-BR', { hour: '2-digit', minute: '2-digit' });
+  return `${date} às ${time}`;
+}
+
+function currentScorecard() {
+  const d = currentAreaData();
+  const { startId, endId } = currentSprintFilter();
+  return window.KpiCalc.squadScorecard(d.automation, d.squad, d.targets, { sprintStartId: startId, sprintEndId: endId });
+}
+
+/** "Dados atualizados em ..." da squad atual (e o mais recente entre todas, na Visao Geral) */
+function renderUpdatedAt() {
+  const squadEl = document.getElementById('updatedAtText');
+  if (squadEl) {
+    const txt = formatDateTime(currentAreaData().lastUpdated);
+    squadEl.textContent = txt ? `Dados atualizados em ${txt}` : 'Data de atualização indisponível';
+  }
+  const ovEl = document.getElementById('overviewUpdatedAt');
+  if (ovEl) {
+    const latest = AREA_NAMES.map((n) => state.data[n] && state.data[n].lastUpdated).filter(Boolean).sort().pop();
+    const txt = formatDateTime(latest);
+    ovEl.textContent = txt ? `Última atualização em ${txt}` : 'Data de atualização indisponível';
+  }
+}
+
+// ------------------------------ FAIXA DE VEREDITO (topo do dashboard) ------------------------------
+function renderVerdict() {
+  const el = document.getElementById('verdictStrip');
+  if (!el) return;
+  const sc = currentScorecard();
+  const overallText = sc.overall === 'good' ? 'Tudo na meta' : sc.overall === 'warn' ? 'Atenção' : sc.overall === 'bad' ? 'Fora da meta' : 'Sem dados';
+  const summary = sc.evaluatedCount
+    ? `${sc.onTarget} de ${sc.evaluatedCount} indicadores principais na meta`
+    : 'Cadastre os dados para avaliar os indicadores';
+  const tiles = sc.headline.map((i) => {
+    let detail = '';
+    if (i.key === 'automationPct' && i.planned) detail = `${formatInt(i.realized)} de ${formatInt(i.planned)} automações`;
+    if (i.key === 'delivery' && i.planned) detail = `${formatInt(i.delivered)} de ${formatInt(i.planned)} pts`;
+    if (i.key === 'backlog' && i.value !== null) detail = `${formatInt(i.totalOpened)} abertos · ${formatInt(i.totalResolved)} resolvidos · ${formatInt(i.totalCancelled)} cancelados`;
+    if (i.key === 'health' && i.realized) detail = `${formatInt(i.homologated)} de ${formatInt(i.realized)} homologadas`;
+    return `
+      <div class="verdict-tile ${i.status}">
+        <div class="verdict-tile-label">${escapeHtml(i.label)}</div>
+        <div class="verdict-tile-value">${formatScoreValue(i)}</div>
+        <div class="verdict-tile-status">${statusPill(i.status)}<span class="verdict-tile-target">${formatTarget(i)}</span></div>
+        <div class="verdict-tile-detail">${escapeHtml(detail)}</div>
+        <div class="verdict-tile-period">📅 ${escapeHtml(i.period)}</div>
+      </div>`;
+  }).join('');
+  el.innerHTML = `
+    <div class="verdict-head">
+      <div>
+        <h2 class="verdict-title">Como está a squad ${escapeHtml(state.currentArea)}</h2>
+        <p class="verdict-sub">${escapeHtml(summary)} · <span id="updatedAtText"></span></p>
+      </div>
+      ${statusPill(sc.overall, overallText)}
+    </div>
+    <div class="verdict-grid">${tiles}</div>
+  `;
+  renderUpdatedAt();
+}
+
+// ------------------------------ VISAO GERAL (todas as squads) ------------------------------
+function renderOverview() {
+  const el = document.getElementById('overviewPanel');
+  if (!el || state.view !== 'overview') return;
+  const C = window.KpiCalc;
+  const cols = [
+    { key: 'automationPct', title: 'Automação', sub: '% do planejado' },
+    { key: 'health', title: 'Saúde', sub: 'homologadas' },
+    { key: 'delivery', title: 'Entrega', sub: '2 últimas sprints' },
+    { key: 'velocity', title: 'Velocity', sub: 'pts/sprint' },
+    { key: 'bugRate', title: 'Taxa de bugs', sub: 'sprint mais recente' },
+    { key: 'backlog', title: 'Backlog', sub: 'bugs pendentes' },
+    { key: 'resolution', title: 'Resolução', sub: 'todas as sprints' },
+  ];
+  const totals = { realized: 0, planned: 0, homologated: 0, hRealized: 0, delivered: 0, dPlanned: 0, backlog: 0, opened: 0, resolved: 0, hasBacklog: false };
+  let goodCount = 0;
+  const rows = AREA_NAMES.map((name) => {
+    const d = state.data[name];
+    const sc = C.squadScorecard(d.automation, d.squad, d.targets);
+    const it = sc.items;
+    totals.realized += it.automationPct.realized || 0;
+    totals.planned += it.automationPct.planned || 0;
+    totals.homologated += it.health.homologated || 0;
+    totals.hRealized += it.health.realized || 0;
+    totals.delivered += it.delivery.delivered || 0;
+    totals.dPlanned += it.delivery.planned || 0;
+    if (it.backlog.value !== null) { totals.backlog += it.backlog.value; totals.hasBacklog = true; }
+    totals.opened += it.backlog.totalOpened || 0;
+    totals.resolved += it.backlog.totalResolved || 0;
+    if (sc.overall === 'good') goodCount += 1;
+    const cells = cols.map((c) => {
+      if (c.key === 'velocity') {
+        const v = it.delivery.velocity;
+        return `<td class="ov-cell"><span class="ov-value">${v === null || v === undefined ? '—' : formatInt(Math.round(v))}</span></td>`;
+      }
+      const item = it[c.key];
+      return `<td class="ov-cell ${item.status}" title="${escapeHtml(formatTarget(item))} · ${escapeHtml(item.period)}"><span class="status-dot ${item.status}" aria-hidden="true"></span><span class="ov-value">${formatScoreValue(item)}</span><span class="sr-only">${STATUS_TEXT[item.status]}</span></td>`;
+    }).join('');
+    const score = sc.evaluatedCount ? `${sc.onTarget}/${sc.evaluatedCount}` : '—';
+    return `
+      <tr class="ov-row" data-area="${escapeHtml(name)}" tabindex="0" title="Abrir o dashboard da squad ${escapeHtml(name)}">
+        <th scope="row" class="ov-squad">${escapeHtml(name)}</th>
+        ${cells}
+        <td class="ov-cell">${statusPill(sc.overall, score)}</td>
+      </tr>`;
+  }).join('');
+
+  const pct = (a, b) => (b ? formatPercent(a / b) : '—');
+  const totalRow = `
+    <tr class="ov-total">
+      <th scope="row">Total da área</th>
+      <td>${pct(totals.realized, totals.planned)}</td>
+      <td>${pct(totals.homologated, totals.hRealized)}</td>
+      <td>${pct(totals.delivered, totals.dPlanned)}</td>
+      <td>—</td>
+      <td>—</td>
+      <td>${totals.hasBacklog ? `${formatInt(totals.backlog)} bugs` : '—'}</td>
+      <td>${pct(totals.resolved, totals.opened)}</td>
+      <td></td>
+    </tr>`;
+
+  el.innerHTML = `
+    <div class="verdict-head">
+      <div>
+        <h2 class="verdict-title">Visão Geral das squads</h2>
+        <p class="verdict-sub">${goodCount} de ${AREA_NAMES.length} squads com todos os indicadores principais na meta · <span id="overviewUpdatedAt"></span></p>
+      </div>
+    </div>
+    <div class="ov-legend">${statusPill('good')} ${statusPill('warn')} ${statusPill('bad')} <span class="ov-legend-hint">Cada squad é comparada com as próprias metas. Clique em uma linha para abrir o dashboard da squad.</span></div>
+    <div class="table-scroll">
+      <table class="ov-table">
+        <thead>
+          <tr>
+            <th scope="col">Squad</th>
+            ${cols.map((c) => `<th scope="col">${c.title}<span class="ov-th-sub">${c.sub}</span></th>`).join('')}
+            <th scope="col">Na meta<span class="ov-th-sub">principais</span></th>
+          </tr>
+        </thead>
+        <tbody>${rows}${totalRow}</tbody>
+      </table>
+    </div>
+  `;
+  el.querySelectorAll('.ov-row').forEach((tr) => {
+    const open = () => selectArea(tr.dataset.area);
+    tr.addEventListener('click', open);
+    tr.addEventListener('keydown', (e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); open(); } });
+  });
+  renderUpdatedAt();
+}
+
+// ------------------------------ METAS (Cadastro) ------------------------------
+function renderTargetsCard() {
+  const grid = document.getElementById('targetsGrid');
+  if (!grid) return;
+  const C = window.KpiCalc;
+  const saved = currentAreaData().targets || {};
+  grid.innerHTML = Object.keys(C.DEFAULT_TARGETS).map((k) => {
+    const def = C.TARGET_DEFS[k];
+    const op = def.higherIsBetter ? 'mínimo' : 'máximo';
+    const value = saved[k] ?? '';
+    return `
+      <label class="target-field">
+        <span class="target-label">${escapeHtml(def.label)}</span>
+        <span class="target-input-row">
+          <input type="number" min="0" step="${k === 'bugRate' ? '0.5' : '1'}" class="target-input" data-target-key="${k}" value="${escapeHtml(value)}" placeholder="${C.DEFAULT_TARGETS[k]}" />
+          <span class="target-unit">${def.unit === '%' ? '%' : 'bugs'}</span>
+        </span>
+        <span class="target-help">${op} · sugerida: ${C.DEFAULT_TARGETS[k]}${def.unit === '%' ? '%' : ''}</span>
+      </label>`;
+  }).join('');
+  grid.querySelectorAll('.target-input').forEach((input) => {
+    input.addEventListener('input', (e) => {
+      let v = e.target.value;
+      if (v !== '' && Number(v) < 0) {
+        showToast('Não é permitido usar números negativos.', 'error');
+        v = '0';
+        e.target.value = '0';
+      }
+      const targets = currentAreaData().targets || (currentAreaData().targets = {});
+      targets[e.target.dataset.targetKey] = v === '' ? '' : Number(v);
+      scheduleAutosave();
+    });
+  });
+}
+
+function applyTargetsToAllAreas() {
+  const source = { ...(currentAreaData().targets || {}) };
+  AREA_NAMES.forEach((name) => { state.data[name].targets = { ...source }; });
+  scheduleAutosave();
+  showToast('Metas aplicadas a todas as squads.', 'success');
 }
 
 // ------------------------------ FILTRO DE SPRINTS (Agilidade) ------------------------------
@@ -486,6 +815,7 @@ function renderSprintFilter() {
   const apply = (next) => {
     sprintFilters[state.currentArea] = next;
     renderAgilityMetrics();
+    renderVerdict();
     if (state.page === 'dashboard') renderCharts();
   };
 
@@ -515,7 +845,7 @@ function bugsRateCard(bugsRate, caption = 'de bugs na sprint') {
     icon: '🐞',
     iconCls,
     label: 'Taxa de Bugs por Sprint',
-    value: `${bugsLabel} > ${rateText}%`,
+    value: `${bugsLabel} · ${rateText}%`,
     caption,
   });
 }
@@ -550,11 +880,15 @@ function renderAgilityMetrics() {
   const bugsRate = range ? range.bugsRate : window.KpiCalc.bugsRatePerSprint(squad);
 
   const periodCaption = !range
-    ? '2 últimas sprints entregues'
+    ? `📅 2 últimas sprints${(() => { const l = window.KpiCalc.selectableSprints(squad); return l.length >= 2 ? ` (${l[l.length - 2].sprint || '—'} e ${l[l.length - 1].sprint || '—'})` : ''; })()}`
     : range.count === 1
-      ? `${range.rows[0].sprint || '—'} (1 sprint)`
-      : `${range.rows[0].sprint || '—'} a ${range.rows[range.rows.length - 1].sprint || '—'} (${range.count} sprints)`;
-  const bugsCaption = range ? `de bugs · ${periodCaption}` : 'de bugs na sprint';
+      ? `📅 ${range.rows[0].sprint || '—'} (1 sprint)`
+      : `📅 ${range.rows[0].sprint || '—'} a ${range.rows[range.rows.length - 1].sprint || '—'} (${range.count} sprints)`;
+  const lastSprintWithPoints = (() => {
+    const l = (squad || []).filter((r) => window.KpiCalc.isRowActive(r) && r.endDate && window.KpiCalc.isNum(r.pointsDelivered)).slice().sort((a, b) => new Date(a.endDate) - new Date(b.endDate));
+    return l.length ? (l[l.length - 1].sprint || 'Sprint mais recente') : null;
+  })();
+  const bugsCaption = range ? `dos pontos entregues · ${periodCaption}` : `dos pontos entregues · 📅 ${lastSprintWithPoints || 'Sprint mais recente'}`;
 
   const ratio = agg.totalPlanned ? agg.totalDelivered / agg.totalPlanned : 0;
   let deliveryValue;
@@ -583,7 +917,7 @@ function renderAgilityMetrics() {
       caption: deliveryCaption,
       valueCls: deliveryValueCls,
     }),
-    metricCard({ icon: '⚡', iconCls: 'blue', label: 'Velocity', value: vel === null ? '—' : formatInt(Math.round(vel)), caption: periodCaption }),
+    metricCard({ icon: '⚡', iconCls: 'blue', label: 'Velocity', value: vel === null ? '—' : `${formatInt(Math.round(vel))} <span class="metric-unit">pts/sprint</span>`, caption: `média de pontos entregues · ${periodCaption}` }),
     bugsRateCard(bugsRate, bugsCaption),
     cycleTimeCard({ days: cycleTimeDays, hours: cycleTimeHours }),
   ];
@@ -629,13 +963,49 @@ const centerTextPlugin = {
   },
 };
 
+/** Medidor "Saude das Automacoes" (substitui o grafico de rosca): mesmo dado, menos espaco */
+function renderHealthMeter() {
+  const el = document.getElementById('healthMeter');
+  if (!el) return;
+  const { automation } = currentAreaData();
+  const monthly = window.KpiCalc.lastMonthHomologation(automation);
+  const item = currentScorecard().items.health;
+  if (!monthly || !monthly.realized) {
+    el.innerHTML = '<div class="health-empty">Sem dados de automações realizadas.</div>';
+    return;
+  }
+  const pct = Math.round(monthly.rate * 1000) / 10;
+  const maintenance = Math.max(monthly.realized - monthly.homologated, 0);
+  const targetPos = Math.min(Math.max(item.target, 0), 100);
+  el.innerHTML = `
+    <div class="health-value">${formatPercent(monthly.rate)}</div>
+    <div class="health-sub">das automações realizadas estão homologadas · 📅 ${escapeHtml(item.period)}</div>
+    <div class="health-bar" role="img" aria-label="Saúde ${formatPercent(monthly.rate)}, meta ${formatInt(item.target)}%">
+      <div class="health-bar-fill ${item.status}" style="width:${Math.min(pct, 100)}%"></div>
+      <div class="health-bar-target" style="left:${targetPos}%"><span>Meta ${formatInt(item.target)}%</span></div>
+    </div>
+    <div class="health-status">${statusPill(item.status)}</div>
+    <div class="health-split">
+      <div><span class="health-split-num">${formatInt(monthly.homologated)}</span><span class="health-split-label">homologadas (funcionando)</span></div>
+      <div><span class="health-split-num ${maintenance ? 'warn' : ''}">${formatInt(maintenance)}</span><span class="health-split-label">exigem manutenção</span></div>
+    </div>
+  `;
+}
+
 function renderCharts() {
   const { automation, squad } = currentAreaData();
 
-  const autoWrap = document.getElementById('automationChart').parentElement;
-  const bugsWrap = document.getElementById('bugsChart').parentElement;
-  const homologWrap = document.getElementById('homologationChart').parentElement;
-  const agilityWrap = document.getElementById('agilityChart').parentElement;
+  renderHealthMeter(); // medidor em HTML (nao depende do Chart.js)
+
+  const autoEl = document.getElementById('automationChart');
+  const bugsEl = document.getElementById('bugsChart');
+  const backlogEl = document.getElementById('backlogChart');
+  const agilityEl = document.getElementById('agilityChart');
+  if (!autoEl || !bugsEl || !backlogEl || !agilityEl) return; // canvas foi substituido pela mensagem de erro em uma tentativa anterior
+  const autoWrap = autoEl.parentElement;
+  const bugsWrap = bugsEl.parentElement;
+  const backlogWrap = backlogEl.parentElement;
+  const agilityWrap = agilityEl.parentElement;
 
   if (!window.Chart) {
     // Biblioteca de graficos ainda nao carregou (rede lenta) ou foi bloqueada
@@ -653,20 +1023,19 @@ function renderCharts() {
       </div>`;
     autoWrap.innerHTML = msg;
     bugsWrap.innerHTML = msg;
-    homologWrap.innerHTML = msg;
+    backlogWrap.innerHTML = msg;
     agilityWrap.innerHTML = msg;
     return;
   }
 
-  const autoCtx = document.getElementById('automationChart');
-  const bugsCtx = document.getElementById('bugsChart');
-  const homologCtx = document.getElementById('homologationChart');
-  const agilityCtx = document.getElementById('agilityChart');
-  if (!autoCtx || !bugsCtx || !homologCtx || !agilityCtx) return; // canvas foi substituido pela mensagem de erro em uma tentativa anterior
+  const autoCtx = autoEl;
+  const bugsCtx = bugsEl;
+  const backlogCtx = backlogEl;
+  const agilityCtx = agilityEl;
 
   if (charts.automation) charts.automation.destroy();
   if (charts.bugs) charts.bugs.destroy();
-  if (charts.homologation) charts.homologation.destroy();
+  if (charts.backlog) charts.backlog.destroy();
   if (charts.agility) charts.agility.destroy();
 
   // registra os plugins (uma unica vez) se carregaram
@@ -686,6 +1055,7 @@ function renderCharts() {
     clip: false, // evita que o rotulo da barra mais alta seja cortado pela borda do canvas
     color: '#374151',
     font: { weight: '700', size: 11 },
+    display: (c) => c.dataset.data[c.dataIndex] !== null && c.dataset.data[c.dataIndex] !== undefined, // sprint sem dado: sem rotulo "0"
     formatter: (value) => formatInt(value),
   };
 
@@ -751,11 +1121,11 @@ function renderCharts() {
         {
           label: 'Planejado acumulado',
           data: cumPlanned,
-          borderColor: '#2563eb',
+          borderColor: COLORS.planLine,
           borderDash: [6, 4],
           borderWidth: 2,
           pointRadius: 4,
-          pointBackgroundColor: '#2563eb',
+          pointBackgroundColor: COLORS.planLine,
           tension: 0,
           spanGaps: false,
           fill: { target: '+1', above: 'rgba(220, 38, 38, 0.12)', below: 'rgba(22, 163, 74, 0.12)' },
@@ -763,11 +1133,11 @@ function renderCharts() {
         {
           label: 'Realizado acumulado',
           data: cumRealized,
-          borderColor: '#16a34a',
+          borderColor: COLORS.real,
           borderWidth: 2,
           pointRadius: 4,
           pointStyle: 'rectRot',
-          pointBackgroundColor: '#16a34a',
+          pointBackgroundColor: COLORS.real,
           tension: 0,
           spanGaps: false,
           fill: false,
@@ -810,64 +1180,66 @@ function renderCharts() {
     plugins: [automationGapPlugin],
   });
 
+  // ------ Volumetria de bugs por sprint (sprint sem dado fica vazia, nao "0") ------
+  const activeBugRows = (squad || []).filter((r) => window.KpiCalc.isRowActive(r));
+  const valOrNull = (v) => (window.KpiCalc.isNum(v) ? toNum(v) : null);
   charts.bugs = new Chart(bugsCtx, {
     type: 'bar',
     data: {
-      labels: (squad || []).filter((r) => window.KpiCalc.isRowActive(r)).map((r) => r.sprint || '—'),
+      labels: activeBugRows.map((r) => r.sprint || '—'),
       datasets: [
-        { label: 'Abertos', data: (squad || []).filter((r) => window.KpiCalc.isRowActive(r)).map((r) => toNum(r.bugsOpened) ?? 0), backgroundColor: '#f97316', borderRadius: 6 },
-        { label: 'Resolvidos', data: (squad || []).filter((r) => window.KpiCalc.isRowActive(r)).map((r) => toNum(r.bugsResolved) ?? 0), backgroundColor: '#16a34a', borderRadius: 6 },
-        { label: 'Cancelados', data: (squad || []).filter((r) => window.KpiCalc.isRowActive(r)).map((r) => toNum(r.bugsCancelled) ?? 0), backgroundColor: '#2563eb', borderRadius: 6 },
+        { label: 'Abertos', data: activeBugRows.map((r) => valOrNull(r.bugsOpened)), backgroundColor: COLORS.bugOpen, borderRadius: 6 },
+        { label: 'Resolvidos', data: activeBugRows.map((r) => valOrNull(r.bugsResolved)), backgroundColor: COLORS.bugResolved, borderRadius: 6 },
+        { label: 'Cancelados', data: activeBugRows.map((r) => valOrNull(r.bugsCancelled)), backgroundColor: COLORS.bugCancelled, borderRadius: 6 },
       ],
     },
     options: commonOptions,
   });
 
-  // ------ Gráfico de pizza (doughnut): Taxa Mensal de Efetividade Automatizado ------
-  // Usa somente o ultimo mes preenchido (nao o acumulado)
-  const monthly = window.KpiCalc.lastMonthHomologation(automation);
-  const naoHomologadas = monthly ? Math.max(monthly.realized - monthly.homologated, 0) : 0;
-  const hasData = Boolean(monthly && monthly.realized > 0);
-
-  const pieValues = hasData ? [monthly.homologated, naoHomologadas] : [1];
-  const pieColors = hasData ? ['#16a34a', '#f97316'] : ['#e6e9f2'];
-  const pieLabels = hasData ? ['Realizadas', 'Exige Manutenção'] : ['Sem dados'];
-
-  charts.homologation = new Chart(homologCtx, {
-    type: 'doughnut',
+  // ------ Evolucao do backlog de bugs (acumulado sprint a sprint) x meta ------
+  const series = window.KpiCalc.backlogSeries(squad);
+  const backlogTarget = window.KpiCalc.resolveTargets(currentAreaData().targets).backlog;
+  charts.backlog = new Chart(backlogCtx, {
+    type: 'line',
     data: {
-      labels: pieLabels,
-      datasets: [{
-        data: pieValues,
-        backgroundColor: pieColors,
-        borderWidth: 2,
-        borderColor: '#ffffff',
-      }],
+      labels: series.map((p) => p.sprint),
+      datasets: [
+        {
+          label: 'Backlog',
+          data: series.map((p) => p.value),
+          borderColor: COLORS.backlog,
+          backgroundColor: 'rgba(234, 88, 12, 0.10)',
+          fill: 'origin',
+          borderWidth: 2,
+          pointRadius: 4,
+          pointBackgroundColor: COLORS.backlog,
+          tension: 0,
+          spanGaps: false,
+        },
+        {
+          label: 'Meta',
+          data: series.map(() => backlogTarget),
+          borderColor: COLORS.target,
+          borderDash: [4, 4],
+          borderWidth: 1.5,
+          pointRadius: 0,
+          fill: false,
+          datalabels: { display: false },
+        },
+      ],
     },
     options: {
-      responsive: true,
-      maintainAspectRatio: false,
-      cutout: '68%',
+      ...commonOptions,
+      interaction: { mode: 'index', intersect: false },
       plugins: {
-        legend: {
-          display: hasData,
-          position: 'bottom',
-          labels: { boxWidth: 10, font: { size: 11 }, color: '#6b7385' },
-        },
-        datalabels: { display: false }, // evita duplicar com o texto central
+        ...commonOptions.plugins,
         tooltip: {
-          enabled: hasData,
           callbacks: {
-            label: (ctx) => {
-              const total = hasData ? monthly.homologated + naoHomologadas : 0;
-              const pct = total ? (ctx.parsed / total) * 100 : 0;
-              return ` ${ctx.label}: ${formatInt(ctx.parsed)} (${formatPercent(pct / 100)})`;
-            },
+            label: (c) => (c.datasetIndex === 1
+              ? ` Meta: até ${formatInt(c.parsed.y)} bugs`
+              : ` Backlog: ${c.parsed.y === null ? 'sem dado' : `${formatInt(c.parsed.y)} bugs`}`),
           },
         },
-        centerText: hasData
-          ? { text: formatPercent(monthly.rate), subtext: 'Efetividade', color: '#131a2b' }
-          : { text: '—', subtext: 'Sem dados', color: '#9aa1b2' },
       },
     },
   });
@@ -888,8 +1260,8 @@ function renderCharts() {
     data: {
       labels: squadLabels,
       datasets: [
-        { label: 'Planejados', data: activeSquad.map((r) => toNum(r.pointsPlanned) ?? 0), backgroundColor: '#2563eb', borderRadius: 6 },
-        { label: 'Entregues', data: activeSquad.map((r) => toNum(r.pointsDelivered) ?? 0), backgroundColor: '#16a34a', borderRadius: 6 },
+        { label: 'Planejados', data: activeSquad.map((r) => (window.KpiCalc.isNum(r.pointsPlanned) ? toNum(r.pointsPlanned) : null)), backgroundColor: COLORS.plan, borderRadius: 6 },
+        { label: 'Entregues', data: activeSquad.map((r) => (window.KpiCalc.isNum(r.pointsDelivered) ? toNum(r.pointsDelivered) : null)), backgroundColor: COLORS.real, borderRadius: 6 },
       ],
     },
     options: commonOptions,
@@ -919,6 +1291,14 @@ function kpiListItem(key, resultHtml) {
 }
 
 /** Faixa de cor para KPIs de taxa (0-100%): 0-50% vermelho, 51-80% laranja, 81-100% verde. */
+/** Cor do KPI pelo status contra a META da squad (mesmas cores do veredito e da Visao Geral) */
+function targetColorClass(key, ratePct) {
+  const t = window.KpiCalc.resolveTargets(currentAreaData().targets);
+  const def = window.KpiCalc.TARGET_DEFS[key];
+  const st = window.KpiCalc.targetStatus(ratePct, t[key], def.higherIsBetter);
+  return st === 'good' ? 'rate-green' : st === 'warn' ? 'rate-yellow' : st === 'bad' ? 'rate-red' : '';
+}
+
 function rateColorClass(rate) {
   if (rate === null || rate === undefined || Number.isNaN(rate)) return '';
   const pct = rate * 100;
@@ -940,35 +1320,63 @@ function renderKpis() {
   const automationBlocks = [];
   const bugBlocks = [];
 
-  // KPI 1 — "+2 automações criadas | 40% maior comparação ao mês anterior"
+  // Periodo explicito de cada KPI
+  const months = C.filledAutomationRows(automation);
+  const lastM = months[months.length - 1];
+  const prevM = months[months.length - 2];
+  const monthVs = lastM ? (prevM ? `${lastM.month} vs ${prevM.month}` : lastM.month) : null;
+  const bugSprints = C.filledSquadBugRows(squad);
+  const lastS = bugSprints[bugSprints.length - 1];
+  const prevS = bugSprints[bugSprints.length - 2];
+  const sprintVs = lastS ? (prevS ? `${lastS.sprint || 'Sprint mais recente'} vs ${prevS.sprint || 'anterior'}` : (lastS.sprint || 'Sprint mais recente')) : null;
+  const periodTag = (txt) => (txt ? `<div class="kpi-period">📅 ${escapeHtml(txt)}</div>` : '');
+
+  // KPI 1 — "7 automações criadas no mês ▲" / "7 de 9 planejadas (78%) · Mês anterior: 2"
+  // (somente exibicao: a formula de kpi1MonthlyDelta nao mudou; o % fica no tooltip)
   {
-    const delta = kpi1 ? kpi1.delta : null;
-    const t = trendArrow(delta);
-    const cls = delta === null ? '' : delta > 0 ? 'positive' : delta < 0 ? 'negative' : '';
+    const d = C.kpi1Display(automation);
     let mainText;
     let phrase = '';
-    if (delta === null) {
+    let cls = '';
+    let t = { symbol: '', cls: '' };
+    let tooltip = '';
+    if (!d) {
       mainText = '—';
       phrase = 'Dados insuficientes (cadastre pelo menos 2 meses)';
-    } else if (delta === 0) {
-      mainText = '0 automações criadas';
-      phrase = 'Sem crescimento no mês — mesmo volume do mês anterior';
     } else {
-      const qtyText = `${delta > 0 ? '+' : ''}${formatInt(delta)} automações criadas`;
-      let pctText = '';
-      if (kpi1.pct !== null) {
-        const pctAbs = Math.round(Math.abs(kpi1.pct) * 100);
-        const pctWord = kpi1.pct >= 0 ? 'maior' : 'menor';
-        pctText = ` | ${pctAbs}% ${pctWord} comparação ao mês anterior`;
+      const n = d.created;
+      const word = Math.abs(n) === 1 ? 'automação criada' : 'automações criadas';
+      mainText = `${formatInt(n)} ${word} no mês`;
+
+      // Seta e cor comparam com o que foi criado no mes anterior
+      if (d.prevCreated !== null) {
+        const diff = n - d.prevCreated;
+        t = diff > 0 ? { symbol: '▲', cls: 'up' } : diff < 0 ? { symbol: '▼', cls: 'down' } : { symbol: '■', cls: 'neutral' };
+        cls = diff > 0 ? 'positive' : diff < 0 ? 'negative' : '';
       }
-      mainText = `${qtyText}${pctText}`;
+
+      const parts = [];
+      if (d.plannedMonth !== null && d.plannedMonth > 0) {
+        const att = Math.round((n / d.plannedMonth) * 100);
+        parts.push(`${formatInt(n)} de ${formatInt(d.plannedMonth)} planejadas (${att}%)`);
+      } else if (d.plannedMonth === 0) {
+        parts.push('Sem novas automações planejadas no mês');
+      }
+      if (d.prevCreated !== null) parts.push(`Mês anterior: ${formatInt(d.prevCreated)}`);
+      phrase = parts.join(' · ');
+
+      if (d.pct !== null) {
+        const pctAbs = Math.round(Math.abs(d.pct) * 100);
+        tooltip = `Variação vs mês anterior: ${pctAbs}% ${d.pct >= 0 ? 'maior' : 'menor'}`;
+      }
     }
     automationBlocks.push(kpiListItem('kpi1', `
-      <div class="kpi-list-value ${cls} kpi-list-value-wrap">
+      <div class="kpi-list-value ${cls} kpi-list-value-wrap"${tooltip ? ` title="${escapeHtml(tooltip)}"` : ''}>
         ${mainText}
-        <span class="kpi-trend ${t.cls}">${t.symbol}</span>
+        ${t.symbol ? `<span class="kpi-trend ${t.cls}">${t.symbol}</span>` : ''}
       </div>
       ${phrase ? `<div class="kpi-phrase">${phrase}</div>` : ''}
+      ${periodTag(monthVs)}
     `));
   }
 
@@ -977,23 +1385,29 @@ function renderKpis() {
     if (kpi3 === null) {
       automationBlocks.push(kpiListItem('kpi3', '<div class="kpi-list-value">—</div><div class="kpi-phrase">Dados insuficientes (planejado zero ou só 1 mês cadastrado)</div>'));
     } else {
+      // Exibicao em PONTOS PERCENTUAIS (diferenca entre as duas eficiencias).
+      // A formula do KPI3 nao mudou: a variacao relativa continua disponivel no tooltip.
+      const pp = (kpi3.current - kpi3.previous) * 100;
       const t = trendArrow(kpi3.variation);
       const cls = kpi3.variation > 0.0005 ? 'positive' : kpi3.variation < -0.0005 ? 'negative' : '';
+      const ppText = `${pp > 0 ? '+' : ''}${new Intl.NumberFormat('pt-BR', { minimumFractionDigits: 1, maximumFractionDigits: 1 }).format(pp)} p.p.`;
       automationBlocks.push(kpiListItem('kpi3', `
-        <div class="kpi-list-value ${cls}">
-          ${formatPercent(kpi3.variation, { signed: true })}
+        <div class="kpi-list-value ${cls}" title="Variação relativa: ${escapeHtml(formatPercent(kpi3.variation, { signed: true }))}">
+          ${ppText}
           <span class="kpi-trend ${t.cls}">${t.symbol}</span>
         </div>
-        <div class="kpi-phrase">${kpi3.status} · atual: ${formatPercent(kpi3.current)} (mês anterior: ${formatPercent(kpi3.previous)})</div>
+        <div class="kpi-phrase">${kpi3.status} · eficiência de ${formatPercent(kpi3.previous)} para ${formatPercent(kpi3.current)}</div>
+        ${periodTag(monthVs)}
       `));
     }
   }
 
   // KPI 7 — taxa de automacoes homologadas (mensal): faixa de cor 0-50/51-80/81-100
   {
-    const cls = rateColorClass(kpi7);
+    const cls = kpi7 === null || kpi7 === undefined ? '' : targetColorClass('health', kpi7 * 100);
     automationBlocks.push(kpiListItem('kpi7', `
       <div class="kpi-list-value ${cls}">${formatPercent(kpi7)}</div>
+      ${periodTag(lastM ? `Mês: ${lastM.month}` : null)}
     `));
   }
 
@@ -1005,6 +1419,7 @@ function renderKpis() {
       bugBlocks.push(kpiListItem('kpi5', `
         <div class="kpi-list-value">${formatInt(kpi5.opened)}</div>
         <div class="kpi-phrase">Sem sprint anterior para comparar</div>
+        ${periodTag(sprintVs)}
       `));
     } else {
       const t = trendArrow(kpi5.delta);
@@ -1023,6 +1438,7 @@ function renderKpis() {
           <span class="kpi-trend ${t.cls}">${t.symbol}</span>
         </div>
         <div class="kpi-phrase">${phrase}</div>
+        ${periodTag(sprintVs)}
       `));
     }
   }
@@ -1032,10 +1448,11 @@ function renderKpis() {
     if (!kpi8) {
       bugBlocks.push(kpiListItem('kpi8', '<div class="kpi-list-value">—</div><div class="kpi-phrase">Dados insuficientes (cadastre Bugs Abertos/Resolvidos na Tabela 3)</div>'));
     } else {
-      const cls = rateColorClass(kpi8.rate);
+      const cls = targetColorClass('resolution', kpi8.rate * 100);
       bugBlocks.push(kpiListItem('kpi8', `
         <div class="kpi-list-value ${cls}">${formatPercent(kpi8.rate)}</div>
         <div class="kpi-phrase">Bugs abertos: ${formatInt(kpi8.totalOpened)} · Bugs resolvidos: ${formatInt(kpi8.totalResolved)} · Bugs cancelados: ${formatInt(kpi8.totalCancelled)}</div>
+        ${periodTag(`Todas as sprints (${bugSprints.length})`)}
       `));
     }
   }
@@ -1273,25 +1690,33 @@ function duplicateStructureToAllAreas() {
 }
 
 // ----------------------------------- MODE --------------------------------------
+function setPage(page) {
+  state.page = page;
+  if (page === 'cadastro' && state.view === 'overview') {
+    state.view = 'squad'; // Cadastro e sempre de uma squad
+    renderAreaTabs();
+  }
+  document.querySelectorAll('.page-btn').forEach((b) => {
+    const active = b.dataset.page === page;
+    b.classList.toggle('active', active);
+    b.setAttribute('aria-selected', active ? 'true' : 'false');
+  });
+  document.getElementById('pageDashboard').style.display = page === 'dashboard' ? '' : 'none';
+  document.getElementById('pageCadastro').style.display = page === 'cadastro' ? '' : 'none';
+  if (page === 'dashboard') {
+    // ao reexibir o Dashboard, graficos, cards e textareas dos KPIs precisam ser
+    // recalculados: com display:none, scrollHeight = 0 e o texto aparece cortado.
+    renderAutomationMetrics();
+    renderBugsMetrics();
+    renderAgilityMetrics();
+    renderVerdict();
+    applyView();
+  }
+}
+
 function bindPageToggle() {
   document.querySelectorAll('.page-btn').forEach((btn) => {
-    btn.addEventListener('click', () => {
-      state.page = btn.dataset.page;
-      document.querySelectorAll('.page-btn').forEach((b) => {
-        b.classList.toggle('active', b === btn);
-        b.setAttribute('aria-selected', b === btn ? 'true' : 'false');
-      });
-      document.getElementById('pageDashboard').style.display = state.page === 'dashboard' ? '' : 'none';
-      document.getElementById('pageCadastro').style.display = state.page === 'cadastro' ? '' : 'none';
-      if (state.page === 'dashboard') {
-        // ao reexibir o Dashboard, tanto os graficos quanto os textareas de
-        // titulo/descricao dos KPIs precisam ser recalculados: enquanto a
-        // pagina fica com display:none, scrollHeight = 0, entao o auto-grow
-        // "esquece" a altura certa e o texto aparece cortado ao voltar.
-        renderCharts();
-        renderKpis();
-      }
-    });
+    btn.addEventListener('click', () => setPage(btn.dataset.page));
   });
 }
 
@@ -1300,7 +1725,10 @@ function renderAll() {
   renderAutomationMetrics();
   renderBugsMetrics();
   renderAgilityMetrics();
-  if (state.page === 'dashboard') renderCharts();
+  renderVerdict();
+  renderTargetsCard();
+  if (state.page === 'dashboard' && state.view !== 'overview') renderCharts();
+  if (state.view === 'overview') renderOverview();
   renderKpis();
   renderAutomationTable();
   renderSquadTable();
@@ -1342,7 +1770,8 @@ function renderExecutiveSummaryContent(summary) {
 
   const now = new Date();
   const updatedAt = now.toLocaleString('pt-BR', { day: '2-digit', month: '2-digit', year: 'numeric', hour: '2-digit', minute: '2-digit' });
-  meta.textContent = `${summary.periodLabel} · Gerado em ${updatedAt}`;
+  const dataUpdated = formatDateTime(currentAreaData().lastUpdated);
+  meta.textContent = `${state.currentArea} · ${summary.periodLabel} · ${dataUpdated ? `Dados atualizados em ${dataUpdated} · ` : ''}Gerado em ${updatedAt}`;
 
   const noPrevHtml = summary.noPreviousPeriod
     ? '<p class="summary-empty">Sem período anterior para comparação.</p>'
@@ -1492,6 +1921,8 @@ async function init() {
   renderAreaTabs();
 
   // aplica a tela inicial (Dashboard ou Cadastro) de acordo com o estado carregado
+  if (state.view !== 'overview' && state.view !== 'squad') state.view = 'squad';
+  if (state.page === 'cadastro' && state.view === 'overview') state.view = 'squad';
   document.querySelectorAll('.page-btn').forEach((b) => {
     const active = b.dataset.page === state.page;
     b.classList.toggle('active', active);
@@ -1499,6 +1930,8 @@ async function init() {
   });
   document.getElementById('pageDashboard').style.display = state.page === 'dashboard' ? '' : 'none';
   document.getElementById('pageCadastro').style.display = state.page === 'cadastro' ? '' : 'none';
+  renderAreaTabs();
+  applyView();
 
   renderAll();
 
@@ -1519,6 +1952,7 @@ async function init() {
     }
   });
   document.getElementById('duplicateBtn').addEventListener('click', duplicateStructureToAllAreas);
+  document.getElementById('applyTargetsAllBtn').addEventListener('click', applyTargetsToAllAreas);
   document.getElementById('exportCsvBtn').addEventListener('click', exportCsv);
   document.querySelectorAll('[data-add]').forEach((btn) => {
     btn.addEventListener('click', () => {

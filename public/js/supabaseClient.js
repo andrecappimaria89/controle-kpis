@@ -69,7 +69,7 @@ async function fetchAllData() {
  * na tela (ex: usuário excluiu um mês). Assim nunca existe um instante em
  * que a área fique com zero linhas no banco por causa de uma queda de rede.
  */
-async function saveAreaData(areaId, areaName, automationRows, squadRows, cycleTime, kpiConfigs) {
+async function saveAreaData(areaId, areaName, automationRows, squadRows, cycleTime, kpiConfigs, targets) {
   if (!supabaseClient) throw new Error('Supabase nao configurado');
 
   const automationPayload = automationRows.map((r, idx) => ({
@@ -160,6 +160,18 @@ async function saveAreaData(areaId, areaName, automationRows, squadRows, cycleTi
       if (error) throw error;
     })(),
   ]);
+
+  // Metas: gravadas em separado para que, se a migration de metas ainda nao
+  // tiver sido rodada (coluna "targets" inexistente), o resto continue salvando.
+  if (targets) {
+    const { error } = await supabaseClient.from('areas').update({ targets }).eq('id', areaId);
+    if (error) {
+      const missingColumn = error.code === 'PGRST204' || error.code === '42703' || /targets/i.test(error.message || '');
+      if (missingColumn) return { targetsSaved: false, targetsMissingColumn: true };
+      throw error;
+    }
+  }
+  return { targetsSaved: true };
 }
 
 window.DataStore = {

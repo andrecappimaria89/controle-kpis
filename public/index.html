@@ -69,8 +69,13 @@
   <!-- ======================= PÁGINA: DASHBOARD ======================= -->
   <div id="pageDashboard">
 
-    <h2 class="section-title">Valor Acumulado</h2>
-    <p class="page-hint">Visão geral do desempenho de automações, bugs e agilidade.</p>
+    <!-- ======================= VISÃO GERAL (todas as squads) ======================= -->
+    <section class="verdict overview" id="overviewPanel" style="display:none;"></section>
+
+    <div id="squadDashboard">
+
+    <!-- ======================= VEREDITO DA SQUAD ======================= -->
+    <section class="verdict" id="verdictStrip" aria-label="Resumo dos indicadores principais"></section>
 
     <!-- ======================= AUTOMAÇÃO ======================= -->
     <div class="domain-panel">
@@ -88,16 +93,15 @@
         <div class="chart-box">
           <div class="chart-box-head">
             <h4>Evolução acumulada de testes</h4>
-            <span class="legend"><i class="line-key line-key-dashed"></i>Planejado acumulado <i class="line-key line-key-green"></i>Realizado acumulado <i class="dot dot-pending"></i>Pendente</span>
+            <span class="legend"><i class="line-key line-key-plan"></i>Planejado acumulado <i class="line-key line-key-real"></i>Realizado acumulado <i class="dot dot-pending"></i>Pendente</span>
           </div>
           <div class="chart-box-wrap"><canvas id="automationChart"></canvas></div>
         </div>
         <div class="chart-box">
           <div class="chart-box-head">
-            <h4>Taxa Saúde das Automações</h4>
-            <span class="legend"><i class="dot dot-green"></i>Realizadas <i class="dot dot-orange"></i>Exige Manutenção</span>
+            <h4>Saúde das Automações</h4>
           </div>
-          <div class="chart-box-wrap"><canvas id="homologationChart"></canvas></div>
+          <div class="health-meter" id="healthMeter"></div>
         </div>
         <div class="kpi-list-box">
           <h4>KPIs Automação</h4>
@@ -118,13 +122,20 @@
 
       <div class="metric-row" id="bugsMetrics"></div>
 
-      <div class="panel-content-row panel-content-2col">
+      <div class="panel-content-row panel-content-3col">
         <div class="chart-box">
           <div class="chart-box-head">
-            <h4>Volumetria de Bugs</h4>
-            <span class="legend"><i class="dot dot-orange"></i>Abertos <i class="dot dot-green"></i>Resolvidos <i class="dot dot-blue"></i>Cancelados</span>
+            <h4>Volumetria de Bugs por sprint</h4>
+            <span class="legend"><i class="dot dot-orange"></i>Abertos <i class="dot dot-teal"></i>Resolvidos <i class="dot dot-gray"></i>Cancelados</span>
           </div>
           <div class="chart-box-wrap"><canvas id="bugsChart"></canvas></div>
+        </div>
+        <div class="chart-box">
+          <div class="chart-box-head">
+            <h4>Evolução do backlog de bugs</h4>
+            <span class="legend"><i class="line-key line-key-backlog"></i>Backlog <i class="line-key line-key-target"></i>Meta</span>
+          </div>
+          <div class="chart-box-wrap"><canvas id="backlogChart"></canvas></div>
         </div>
         <div class="kpi-list-box">
           <h4>KPIs Bugs</h4>
@@ -149,12 +160,13 @@
       <div class="chart-box">
         <div class="chart-box-head">
           <h4>Pontos Planejados x Pontos Entregues</h4>
-          <span class="legend"><i class="dot dot-blue"></i>Planejados <i class="dot dot-green"></i>Entregues</span>
+          <span class="legend"><i class="dot dot-plan"></i>Planejados <i class="dot dot-real"></i>Entregues</span>
         </div>
         <div class="chart-box-wrap chart-box-wrap-tall"><canvas id="agilityChart"></canvas></div>
       </div>
     </div>
 
+    </div><!-- /squadDashboard -->
   </div>
 
   <!-- ======================= PÁGINA: CADASTRO DE INFORMAÇÕES ======================= -->
@@ -168,6 +180,18 @@
         </div>
       </div>
       <p class="page-hint">Selecione a squad nas abas acima para ver/editar os dados daquela área.</p>
+
+      <div class="table-card" id="targetsCard">
+        <div class="table-card-head">
+          <h3>Metas da squad</h3>
+          <div class="table-card-actions">
+            <button class="btn btn-ghost-light" id="applyTargetsAllBtn" type="button">Aplicar estas metas a todas as squads</button>
+            <button class="btn-collapse" data-collapse="targetsCard" title="Minimizar/Expandir">▾</button>
+          </div>
+        </div>
+        <p class="targets-hint">Usadas no status <span class="status-dot good"></span> na meta · <span class="status-dot warn"></span> perto da meta · <span class="status-dot bad"></span> fora da meta. Campos vazios usam a meta sugerida.</p>
+        <div class="targets-grid" id="targetsGrid"></div>
+      </div>
 
       <div class="table-card" id="automationTableCard">
         <div class="table-card-head">
@@ -214,8 +238,8 @@
                 <th>Data Início</th>
                 <th>Data Fim</th>
                 <th>Sprint</th>
-                <th>Commitment</th>
-                <th>Completed</th>
+                <th>Pontos Planejados</th>
+                <th>Pontos Entregues</th>
                 <th>Bugs Abertos</th>
                 <th>Bugs Resolvidos</th>
                 <th>Bugs Cancelados</th>

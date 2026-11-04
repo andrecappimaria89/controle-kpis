@@ -135,3 +135,14 @@ do código (domínio / acesso a dados / apresentação) e um mapeamento de como
 cada peça de um stack corporativo maior (Angular, Java/Spring Boot, MongoDB,
 Kafka, Docker/Kubernetes, Azure DevOps, SonarQube, Veracode) se encaixaria
 numa migração futura, caso um dia seja necessária.
+
+## Metas por squad (migration obrigatória para gravar no Supabase)
+
+As metas usadas no status verde/amarelo/vermelho (faixa de veredito, Visão Geral,
+medidor de saúde e gráfico de backlog) ficam na coluna `areas.targets` (jsonb).
+
+1. No Supabase, abra o **SQL Editor** e rode `supabase/migration_metas_por_squad.sql`.
+2. Edite as metas em **Cadastro de Informações → Metas da squad**.
+
+Enquanto a migration não for rodada, o app continua funcionando: usa as metas
+sugeridas e guarda as metas editadas apenas no navegador, avisando na tela.

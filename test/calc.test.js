@@ -259,3 +259,81 @@ test('Resumo Executivo: secao de Agilidade respeita o Filtro de Sprints', () => 
   assert.match(ag.period, /Sprint 33 a Sprint 35 \(3 sprints · filtro aplicado\)/);
   assert.equal(ag.metrics[0].value, '187 / 181');
 });
+
+// ---------------------------------------------------------------------------
+// KPI1 - dados de exibicao do card (formula original preservada)
+// ---------------------------------------------------------------------------
+test('kpi1Display: criadas no mes, planejado do mes e mes anterior (ex: 7 de 9, anterior 2)', () => {
+  const rows = [
+    { month: 'Jun', planned: 6, realized: 5, active: true },
+    { month: 'Jul', planned: 13, realized: 7, active: true },
+    { month: 'Ago', planned: 22, realized: 14, active: true },
+  ];
+  const d = C.kpi1Display(rows);
+  assert.equal(d.created, 7);
+  assert.equal(d.prevCreated, 2);
+  assert.equal(d.plannedMonth, 9);
+  assert.equal(d.created, C.kpi1MonthlyDelta(rows).delta); // mesmo valor do KPI1
+});
+
+test('kpi1Display: mes sem novo planejado retorna plannedMonth = 0', () => {
+  const d = C.kpi1Display([
+    { month: 'Jul', planned: 13, realized: 7, active: true },
+    { month: 'Ago', planned: 22, realized: 10, active: true },
+    { month: 'Set', planned: 22, realized: 13, active: true },
+  ]);
+  assert.equal(d.plannedMonth, 0);
+  assert.equal(d.created, 3);
+});
+
+// ---------------------------------------------------------------------------
+// Metas e scorecard da squad
+// ---------------------------------------------------------------------------
+test('targetStatus: maior e melhor (>= meta verde, >= 90% amarelo, abaixo vermelho)', () => {
+  assert.equal(C.targetStatus(90, 90, true), 'good');
+  assert.equal(C.targetStatus(82, 90, true), 'warn');
+  assert.equal(C.targetStatus(70, 90, true), 'bad');
+  assert.equal(C.targetStatus(null, 90, true), 'none');
+});
+
+test('targetStatus: menor e melhor (backlog/taxa de bugs)', () => {
+  assert.equal(C.targetStatus(5, 5, false), 'good');
+  assert.equal(C.targetStatus(6, 5, false), 'warn');
+  assert.equal(C.targetStatus(9, 5, false), 'bad');
+  assert.equal(C.targetStatus(1, 0, false), 'warn');
+});
+
+test('resolveTargets usa a meta sugerida quando o campo esta vazio', () => {
+  const t = C.resolveTargets({ delivery: 85, health: '' });
+  assert.equal(t.delivery, 85);
+  assert.equal(t.health, C.DEFAULT_TARGETS.health);
+});
+
+test('squadScorecard usa as mesmas formulas dos cards (2 ultimas sprints, backlog, acumulado)', () => {
+  const automation = [
+    { month: 'Jul', planned: 13, realized: 7, homologated: 7, active: true },
+    { month: 'Ago', planned: 22, realized: 10, homologated: 9, active: true },
+  ];
+  const squad = sprintRows.map((r, i) => ({ ...r, endDate: `2026-07-1${i}`, bugsResolved: 1, bugsCancelled: 0 }));
+  const sc = C.squadScorecard(automation, squad, { backlog: 0 });
+  const agg = C.lastSprintsAggregate(squad, 2);
+  assert.equal(sc.items.delivery.value, (agg.totalDelivered / agg.totalPlanned) * 100);
+  assert.equal(sc.items.automationPct.value, (10 / 22) * 100);
+  assert.equal(sc.items.health.value, (9 / 10) * 100);
+  // backlog = abertos - resolvidos - cancelados (todas as sprints ativas com bug)
+  const bugRows = C.filledSquadBugRows(squad);
+  const expectedBacklog = bugRows.reduce((a, r) => a + (C.toNum(r.bugsOpened) || 0), 0)
+    - bugRows.reduce((a, r) => a + (C.toNum(r.bugsResolved) || 0), 0);
+  assert.equal(sc.items.backlog.value, expectedBacklog);
+  assert.equal(sc.items.backlog.target, 0);
+  assert.equal(sc.headline.length, 4);
+});
+
+test('backlogSeries acumula Abertos - Resolvidos - Cancelados e termina igual ao Backlog Atual', () => {
+  const squad = [
+    { sprint: 'S1', bugsOpened: 5, bugsResolved: 2, bugsCancelled: 1, active: true },
+    { sprint: 'S2', bugsOpened: '', bugsResolved: '', bugsCancelled: '', active: true },
+    { sprint: 'S3', bugsOpened: 3, bugsResolved: 4, bugsCancelled: 0, active: true },
+  ];
+  assert.deepEqual(C.backlogSeries(squad).map((p) => p.value), [2, null, 1]);
+});

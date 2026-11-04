@@ -253,6 +253,40 @@ function kpi1MonthlyDelta(automationRows) {
   return { delta, pct };
 }
 
+/**
+ * Dados de EXIBICAO do card KPI1 (nao altera kpi1MonthlyDelta):
+ *  - created: automacoes criadas no mes (mesmo valor de kpi1MonthlyDelta().delta)
+ *  - prevCreated: automacoes criadas no mes anterior
+ *  - plannedMonth: planejado do mes (diferenca do Planejado acumulado, mesma
+ *    logica de automationDeltaSeries) - null se o planejado nao foi preenchido
+ *  - pct: o mesmo percentual de kpi1MonthlyDelta (mostrado so no tooltip)
+ */
+function kpi1Display(automationRows) {
+  const rows = automationRows || [];
+  const k1 = kpi1MonthlyDelta(rows);
+  if (!k1) return null;
+  const filled = filledAutomationRows(rows);
+  const productions = [];
+  let baseline = null;
+  filled.forEach((r) => {
+    const cumulative = toNum(r.realized);
+    if (cumulative === null) return;
+    productions.push(baseline === null ? cumulative : cumulative - baseline);
+    baseline = cumulative;
+  });
+  const last = filled[filled.length - 1];
+  const plannedSeries = automationDeltaSeries(rows, 'planned');
+  const idx = rows.indexOf(last);
+  const plannedMonth = idx >= 0 ? plannedSeries[idx] : null;
+  return {
+    month: last.month,
+    created: k1.delta,
+    prevCreated: productions.length >= 2 ? productions[productions.length - 2] : null,
+    plannedMonth: plannedMonth === undefined ? null : plannedMonth,
+    pct: k1.pct,
+  };
+}
+
 // ---------------------------------------------------------------------------
 // KPI 2 - Crescimento trimestral da automacao (crescimento composto por periodo)
 // ((Ultimo Realizado / Primeiro Realizado) ^ (1 / (qtd periodos - 1))) - 1
@@ -675,7 +709,7 @@ function automationSection(automationRows) {
         ...(dir === 'flat' ? {} : { good: dir === 'up' }),
         text: dir === 'flat'
           ? `Não houve crescimento da eficiência em relação a ${ref} (${fmtPctLocal(kpi3.previous)})`
-          : `${kpi3.status} em relação a ${ref}: ${fmtPctLocal(kpi3.previous)} → ${fmtPctLocal(kpi3.current)} (variação ${fmtPct1(kpi3.variation * 100)})`,
+          : `${kpi3.status} em relação a ${ref}: ${fmtPctLocal(kpi3.previous)} → ${fmtPctLocal(kpi3.current)} (${fmtPp(kpi3.current - kpi3.previous)})`,
       },
     });
   }
@@ -858,6 +892,138 @@ function buildSummarySections(automationRows, squadRows, options = {}) {
   return [automationSection(automationRows), bugsSection(squadRows), agilitySection(squadRows, options)];
 }
 
+// ============================================================================
+// METAS + SCORECARD DA SQUAD
+// Fonte UNICA dos numeros usados na faixa de veredito, na Visao Geral e no
+// status por meta. Reaproveita exatamente as formulas dos cards do dashboard.
+// ============================================================================
+/** Metas iniciais sugeridas (cada squad pode ajustar no Cadastro) */
+const DEFAULT_TARGETS = {
+  automationPct: 80, // % geral automatizado realizado (acumulado) - minimo
+  health: 90,        // % saude das automacoes (homologadas / realizadas) - minimo
+  delivery: 90,      // % de entrega da sprint (entregue / planejado) - minimo
+  bugRate: 5,        // taxa de bugs (% bugs abertos / pontos entregues) - maximo
+  backlog: 5,        // backlog de bugs pendentes - maximo
+  resolution: 90,    // taxa geral de resolucao de bugs - minimo
+};
+
+/** Definicao de cada meta: sentido (maior/menor e melhor) e unidade */
+const TARGET_DEFS = {
+  automationPct: { label: '% automatizado do planejado', higherIsBetter: true, unit: '%' },
+  health: { label: 'Saúde das automações', higherIsBetter: true, unit: '%' },
+  delivery: { label: '% de entrega das sprints', higherIsBetter: true, unit: '%' },
+  bugRate: { label: 'Taxa de bugs por ponto entregue', higherIsBetter: false, unit: '%' },
+  backlog: { label: 'Backlog de bugs pendentes', higherIsBetter: false, unit: 'bugs' },
+  resolution: { label: 'Taxa geral de resolução de bugs', higherIsBetter: true, unit: '%' },
+};
+
+/** Mescla metas salvas com as sugeridas (campos vazios/invalidos usam a sugerida) */
+function resolveTargets(saved) {
+  const out = { ...DEFAULT_TARGETS };
+  Object.keys(DEFAULT_TARGETS).forEach((k) => {
+    if (saved && isNum(saved[k])) out[k] = toNum(saved[k]);
+  });
+  return out;
+}
+
+/**
+ * Status de um valor contra a meta: 'good' (na meta), 'warn' (perto) ou 'bad' (fora).
+ * Maior e melhor: >= meta -> good; >= 90% da meta -> warn.
+ * Menor e melhor: <= meta -> good; ate 25% acima da meta (ou 1 unidade) -> warn.
+ */
+function targetStatus(value, target, higherIsBetter = true) {
+  if (value === null || value === undefined || !Number.isFinite(value) || target === null || target === undefined) return 'none';
+  if (higherIsBetter) {
+    if (value >= target) return 'good';
+    if (value >= target * 0.9) return 'warn';
+    return 'bad';
+  }
+  if (value <= target) return 'good';
+  if (value <= target * 1.25 || value - target <= 1) return 'warn';
+  return 'bad';
+}
+
+/** Backlog acumulado sprint a sprint (Abertos - Resolvidos - Cancelados), na ordem cadastrada */
+function backlogSeries(squadRows) {
+  let acc = 0;
+  let started = false;
+  return (squadRows || []).filter((r) => isRowActive(r)).map((r) => {
+    const has = isNum(r.bugsOpened) || isNum(r.bugsResolved) || isNum(r.bugsCancelled);
+    if (!has) return { sprint: r.sprint || '—', value: null };
+    started = true;
+    acc += (toNum(r.bugsOpened) || 0) - (toNum(r.bugsResolved) || 0) - (toNum(r.bugsCancelled) || 0);
+    return { sprint: r.sprint || '—', value: started ? acc : null };
+  });
+}
+
+/**
+ * Scorecard da squad: os indicadores principais, cada um com valor, meta,
+ * status e periodo. options.sprintStartId/sprintEndId = Filtro de Sprints.
+ */
+function squadScorecard(automationRows, squadRows, savedTargets, options = {}) {
+  const t = resolveTargets(savedTargets);
+  const months = filledAutomationRows(automationRows || []);
+  const lastMonth = months[months.length - 1] || null;
+
+  // Automacao (acumulado do ultimo mes preenchido) - mesma regra do card "% Geral automatizado"
+  const totals = lastCumulativeTotals(automationRows || []);
+  const automationPct = lastMonth && totals.planned ? (totals.realized / totals.planned) * 100 : null;
+  const healthRate = lastMonth ? homologationRate(lastMonth.realized, lastMonth.homologated) * 100 : null;
+
+  // Agilidade - mesma regra dos cards (2 ultimas sprints ou o filtro)
+  const range = options.sprintStartId && options.sprintEndId ? sprintRangeMetrics(squadRows, options.sprintStartId, options.sprintEndId) : null;
+  const agg = range ? { totalPlanned: range.totalPlanned, totalDelivered: range.totalDelivered } : lastSprintsAggregate(squadRows || [], 2);
+  const vel = range ? range.velocity : velocity(squadRows || [], 2);
+  const bugsRate = range ? range.bugsRate : bugsRatePerSprint(squadRows || []);
+  const sprintList = selectableSprints(squadRows);
+  const periodRows = range ? range.rows : sprintList.slice(Math.max(0, sprintList.length - 2));
+  const sprintPeriod = periodRows.length
+    ? (periodRows.length === 1 ? (periodRows[0].sprint || '—') : `${periodRows[0].sprint || '—'} a ${periodRows[periodRows.length - 1].sprint || '—'}`)
+    : 'Sem sprints';
+  const delivery = agg.totalPlanned ? (agg.totalDelivered / agg.totalPlanned) * 100 : null;
+
+  // Bugs - mesma formula do card Backlog Atual e do KPI8
+  const bugRows = filledSquadBugRows(squadRows || []);
+  const totalOpened = bugRows.reduce((a, r) => a + (toNum(r.bugsOpened) || 0), 0);
+  const totalResolved = bugRows.reduce((a, r) => a + (toNum(r.bugsResolved) || 0), 0);
+  const totalCancelled = (squadRows || []).filter((r) => isRowActive(r)).reduce((a, r) => a + (toNum(r.bugsCancelled) || 0), 0);
+  const backlog = bugRows.length ? totalOpened - totalResolved - totalCancelled : null;
+  const k8 = bugsGeneralResolutionRate(squadRows || []);
+  const lastBugSprint = bugRows[bugRows.length - 1];
+
+  const item = (key, value, period, extra = {}) => ({
+    key,
+    label: TARGET_DEFS[key].label,
+    value,
+    target: t[key],
+    higherIsBetter: TARGET_DEFS[key].higherIsBetter,
+    unit: TARGET_DEFS[key].unit,
+    status: targetStatus(value, t[key], TARGET_DEFS[key].higherIsBetter),
+    period,
+    ...extra,
+  });
+
+  const monthPeriod = lastMonth ? `Acumulado até ${lastMonth.month}` : 'Sem meses cadastrados';
+  const items = {
+    automationPct: item('automationPct', automationPct, monthPeriod, { realized: totals.realized, planned: totals.planned }),
+    health: item('health', healthRate, lastMonth ? `Mês: ${lastMonth.month}` : 'Sem meses cadastrados', { homologated: totals.homologated, realized: totals.realized }),
+    delivery: item('delivery', delivery, sprintPeriod + (range ? ' (filtro)' : ''), { delivered: agg.totalDelivered, planned: agg.totalPlanned, velocity: vel }),
+    bugRate: item('bugRate', bugsRate && bugsRate.rate !== null ? bugsRate.rate : null, range ? `${sprintPeriod} (filtro)` : (bugsRate ? 'Sprint mais recente' : 'Sem sprints'), { bugsOpened: bugsRate ? bugsRate.bugsOpened : 0 }),
+    backlog: item('backlog', backlog, lastBugSprint ? `Total até ${lastBugSprint.sprint || 'a sprint mais recente'}` : 'Sem bugs cadastrados', { totalOpened, totalResolved, totalCancelled }),
+    resolution: item('resolution', k8 ? k8.rate * 100 : null, 'Todas as sprints'),
+  };
+
+  // Faixa de veredito: os 4 indicadores de cabeca
+  const headline = ['automationPct', 'delivery', 'backlog', 'health'].map((k) => items[k]);
+  const evaluated = headline.filter((i) => i.status !== 'none');
+  const onTarget = evaluated.filter((i) => i.status === 'good').length;
+  const offTarget = evaluated.filter((i) => i.status === 'bad').length;
+  let overall = 'none';
+  if (evaluated.length) overall = offTarget > 0 ? 'bad' : onTarget === evaluated.length ? 'good' : 'warn';
+
+  return { targets: t, items, headline, onTarget, evaluatedCount: evaluated.length, overall };
+}
+
 // Exporta tudo em um unico objeto global simples (sem bundler / modulos ES)
 window.KpiCalc = {
   isNum,
@@ -869,6 +1035,7 @@ window.KpiCalc = {
   filledAutomationRows,
   filledSquadBugRows,
   kpi1MonthlyDelta,
+  kpi1Display,
   kpi2QuarterlyGrowth,
   kpi3EfficiencyVariation,
   kpi4QuarterlyEfficiency,
@@ -887,6 +1054,12 @@ window.KpiCalc = {
   bugsRatePerSprint,
   buildExecutiveSummary,
   buildSummarySections,
+  DEFAULT_TARGETS,
+  TARGET_DEFS,
+  resolveTargets,
+  targetStatus,
+  backlogSeries,
+  squadScorecard,
   trend,
 };
 })();
