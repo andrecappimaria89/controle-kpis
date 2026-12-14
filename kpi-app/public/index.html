@@ -1,0 +1,270 @@
+<!DOCTYPE html>
+<html lang="pt-BR">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0" />
+<title>KPIs Área de Qualidade</title>
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='8' fill='%232563eb'/%3E%3Ctext x='16' y='22' font-family='Arial' font-weight='bold' font-size='13' fill='white' text-anchor='middle'%3EKPI%3C/text%3E%3C/svg%3E" />
+<meta name="description" content="Dashboard de gestão de KPIs de automação de testes e bugs" />
+
+<link rel="preconnect" href="https://fonts.googleapis.com" />
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+<link href="https://fonts.googleapis.com/css2?family=Manrope:wght@500;700;800&family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@500;600&display=swap" rel="stylesheet" />
+
+<link rel="stylesheet" href="css/style.css" />
+</head>
+<body>
+
+<!-- ======================= HEADER ======================= -->
+<header class="app-header">
+  <div class="header-top">
+    <div class="brand">
+      <img src="assets/logo-toyota.png" alt="Banco Toyota" class="brand-logo" onerror="this.style.display='none'; document.getElementById('brandFallback').style.display='flex';" />
+      <span id="brandFallback" class="brand-mark" style="display:none;">KPI</span>
+      <div class="brand-text">
+        <h1>KPIs Área de Qualidade</h1>
+        <p id="connectionStatus" class="connection-status">verificando conexão…</p>
+      </div>
+    </div>
+
+    <div class="header-actions">
+      <div class="page-toggle" role="tablist" aria-label="Tela">
+        <button class="page-btn active" data-page="dashboard" role="tab" aria-selected="true">Dashboard</button>
+        <button class="page-btn" data-page="cadastro" role="tab" aria-selected="false">Cadastro de Informações</button>
+      </div>
+      <button id="editKpisBtn" class="btn btn-ghost">✎ Editar KPIs</button>
+      <div class="save-btn-stack">
+        <button id="saveBtn" class="btn btn-primary">Salvar alterações</button>
+        <button id="execSummaryBtn" class="btn btn-summary">📊 Resumo Executivo</button>
+      </div>
+    </div>
+  </div>
+
+  <nav class="area-tabs" id="areaTabs" aria-label="Áreas"></nav>
+</header>
+
+<!-- ======================= MODAL: RESUMO EXECUTIVO ======================= -->
+<div id="execSummaryOverlay" class="modal-overlay" style="display:none;" aria-hidden="true">
+  <div class="modal-box" role="dialog" aria-modal="true" aria-labelledby="execSummaryTitle">
+    <div class="modal-head">
+      <div>
+        <h2 id="execSummaryTitle">Resumo Executivo</h2>
+        <p id="execSummaryMeta" class="modal-meta"></p>
+      </div>
+      <button id="execSummaryCloseX" class="modal-close" aria-label="Fechar">✕</button>
+    </div>
+    <div id="execSummaryBody" class="modal-body">
+      <!-- preenchido dinamicamente -->
+    </div>
+    <div class="modal-footer">
+      <button id="execSummaryClose" class="btn btn-ghost-light">Fechar</button>
+      <button id="execSummaryCopy" class="btn btn-ghost-light">📋 Copiar Resumo</button>
+      <button id="execSummaryPrint" class="btn btn-primary">🖨️ Imprimir / Salvar em PDF</button>
+    </div>
+  </div>
+</div>
+
+<main>
+
+  <!-- ======================= PÁGINA: DASHBOARD ======================= -->
+  <div id="pageDashboard">
+
+    <!-- ======================= VISÃO GERAL (todas as squads) ======================= -->
+    <section class="verdict overview" id="overviewPanel" style="display:none;"></section>
+
+    <div id="squadDashboard">
+
+    <!-- ======================= VEREDITO DA SQUAD ======================= -->
+    <section class="verdict" id="verdictStrip" aria-label="Resumo dos indicadores principais"></section>
+
+    <!-- ======================= AUTOMAÇÃO ======================= -->
+    <div class="domain-panel">
+      <div class="domain-panel-header">
+        <div class="domain-icon blue">🤖</div>
+        <div class="domain-title">
+          <h2>Automação</h2>
+          <p>Acompanhe o volume de testes automatizados e a efetividade das automações.</p>
+        </div>
+      </div>
+
+      <div class="metric-row" id="automationMetrics"></div>
+
+      <div class="panel-content-row panel-content-3col">
+        <div class="chart-box">
+          <div class="chart-box-head">
+            <h4>Evolução acumulada de testes</h4>
+            <span class="legend"><i class="line-key line-key-plan"></i>Planejado acumulado <i class="line-key line-key-real"></i>Realizado acumulado <i class="dot dot-pending"></i>Pendente</span>
+          </div>
+          <div class="chart-box-wrap"><canvas id="automationChart"></canvas></div>
+        </div>
+        <div class="chart-box">
+          <div class="chart-box-head">
+            <h4>Saúde das Automações</h4>
+          </div>
+          <div class="health-meter" id="healthMeter"></div>
+        </div>
+        <div class="kpi-list-box">
+          <h4>KPIs Automação</h4>
+          <div id="kpiListAutomation"></div>
+        </div>
+      </div>
+    </div>
+
+    <!-- ======================= BUGS ======================= -->
+    <div class="domain-panel">
+      <div class="domain-panel-header">
+        <div class="domain-icon orange">🐞</div>
+        <div class="domain-title">
+          <h2>Bugs - Esteira de Desenvolvimento</h2>
+          <p>Acompanhe o volume de bugs abertos, resolvidos e o backlog atual.</p>
+        </div>
+      </div>
+
+      <div class="metric-row" id="bugsMetrics"></div>
+
+      <div class="panel-content-row panel-content-3col">
+        <div class="chart-box">
+          <div class="chart-box-head">
+            <h4>Volumetria de Bugs por sprint</h4>
+            <span class="legend"><i class="dot dot-orange"></i>Abertos <i class="dot dot-teal"></i>Resolvidos <i class="dot dot-gray"></i>Cancelados</span>
+          </div>
+          <div class="chart-box-wrap"><canvas id="bugsChart"></canvas></div>
+        </div>
+        <div class="chart-box">
+          <div class="chart-box-head">
+            <h4>Evolução do backlog de bugs</h4>
+            <span class="legend"><i class="line-key line-key-backlog"></i>Backlog <i class="line-key line-key-target"></i>Meta</span>
+          </div>
+          <div class="chart-box-wrap"><canvas id="backlogChart"></canvas></div>
+        </div>
+        <div class="kpi-list-box">
+          <h4>KPIs Bugs</h4>
+          <div id="kpiListBugs"></div>
+        </div>
+      </div>
+    </div>
+
+    <!-- ======================= AGILIDADE ======================= -->
+    <div class="domain-panel">
+      <div class="domain-panel-header">
+        <div class="domain-icon green">🏃</div>
+        <div class="domain-title">
+          <h2>Agilidade</h2>
+          <p>Acompanhe os pontos planejados e entregues por sprint da squad.</p>
+        </div>
+        <div class="sprint-filter" id="sprintFilter"></div>
+      </div>
+
+      <div class="metric-row" id="agilityMetrics"></div>
+
+      <div class="chart-box">
+        <div class="chart-box-head">
+          <h4>Pontos Planejados x Pontos Entregues</h4>
+          <span class="legend"><i class="dot dot-plan"></i>Planejados <i class="dot dot-real"></i>Entregues</span>
+        </div>
+        <div class="chart-box-wrap chart-box-wrap-tall"><canvas id="agilityChart"></canvas></div>
+      </div>
+    </div>
+
+    </div><!-- /squadDashboard -->
+  </div>
+
+  <!-- ======================= PÁGINA: CADASTRO DE INFORMAÇÕES ======================= -->
+  <div id="pageCadastro" style="display:none;">
+    <section class="tables-section" id="tablesSection">
+      <div class="tables-toolbar">
+        <h2 class="section-title">Cadastro de Informações</h2>
+        <div class="toolbar-actions">
+          <button id="duplicateBtn" class="btn btn-ghost">Duplicar estrutura p/ todas as áreas</button>
+          <button id="exportCsvBtn" class="btn btn-ghost">Exportar CSV</button>
+        </div>
+      </div>
+      <p class="page-hint">Selecione a squad nas abas acima para ver/editar os dados daquela área.</p>
+
+      <div class="table-card" id="targetsCard">
+        <div class="table-card-head">
+          <h3>Metas da squad</h3>
+          <div class="table-card-actions">
+            <button class="btn btn-ghost-light" id="applyTargetsAllBtn" type="button">Aplicar estas metas a todas as squads</button>
+            <button class="btn-collapse" data-collapse="targetsCard" title="Minimizar/Expandir">▾</button>
+          </div>
+        </div>
+        <p class="targets-hint">Usadas no status <span class="status-dot good"></span> na meta · <span class="status-dot warn"></span> perto da meta · <span class="status-dot bad"></span> fora da meta. Campos vazios usam a meta sugerida.</p>
+        <div class="targets-grid" id="targetsGrid"></div>
+      </div>
+
+      <div class="table-card" id="automationTableCard">
+        <div class="table-card-head">
+          <h3>Tabela 1 — Volumetria de Testes Automatizados</h3>
+          <div class="table-card-actions">
+            <select class="month-picker" id="automationMonthPicker" aria-label="Escolher mês para adicionar"></select>
+            <button class="btn btn-add" data-add="automation">+ Adicionar mês</button>
+            <button class="btn-collapse" data-collapse="automationTableCard" title="Minimizar/Expandir tabela">▾</button>
+          </div>
+        </div>
+        <div class="table-scroll">
+          <table id="automationTable" class="data-table">
+            <thead>
+              <tr>
+                <th>Incluir</th>
+                <th>Mês</th>
+                <th>Qtd Fluxos</th>
+                <th>Planejados</th>
+                <th>Realizados</th>
+                <th>Automações Homologadas</th>
+                <th>Automações a Analisar</th>
+                <th>%</th>
+                <th></th>
+              </tr>
+            </thead>
+            <tbody></tbody>
+          </table>
+        </div>
+      </div>
+
+      <div class="table-card" id="squadTableCard">
+        <div class="table-card-head">
+          <h3>Tabela 3 — Volumetria Squad</h3>
+          <div class="table-card-actions">
+            <button class="btn btn-add" data-add="squad">+ Adicionar sprint</button>
+            <button class="btn-collapse" data-collapse="squadTableCard" title="Minimizar/Expandir tabela">▾</button>
+          </div>
+        </div>
+        <div class="table-scroll">
+          <table id="squadTable" class="data-table">
+            <thead>
+              <tr>
+                <th>Incluir</th>
+                <th>Data Início</th>
+                <th>Data Fim</th>
+                <th>Sprint</th>
+                <th>Pontos Planejados</th>
+                <th>Pontos Entregues</th>
+                <th>Bugs Abertos</th>
+                <th>Bugs Resolvidos</th>
+                <th>Bugs Cancelados</th>
+                <th>Índice de Resolução</th>
+                <th></th>
+              </tr>
+            </thead>
+            <tbody></tbody>
+          </table>
+        </div>
+      </div>
+    </section>
+  </div>
+
+</main>
+
+<div id="toast" class="toast" role="status" aria-live="polite"></div>
+
+<!-- ======================= SCRIPTS ======================= -->
+<script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2" defer></script>
+<script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.4/dist/chart.umd.min.js" defer></script>
+<script src="https://cdn.jsdelivr.net/npm/chartjs-plugin-datalabels@2" defer></script>
+<script src="js/config.js" defer></script>
+<script src="js/calc.js" defer></script>
+<script src="js/supabaseClient.js" defer></script>
+<script src="js/app.js" defer></script>
+</body>
+</html>

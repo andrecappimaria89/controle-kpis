@@ -833,6 +833,90 @@ function renderSprintFilter() {
   if (clear) clear.addEventListener('click', () => apply({ startId: '', endId: '' }));
 }
 
+// ------------------- FILTRO DE SPRINTS dos graficos de Bugs -------------------
+// Vale so para os graficos "Volumetria de Bugs por sprint" e "Evolucao do backlog de bugs".
+// Guardado por squad, so na tela. Sem selecao = 5 ultimas sprints (terminando na ultima com bug cadastrado).
+const BUG_CHART_DEFAULT_SPRINTS = 5;
+const bugChartFilters = {};
+
+function currentBugChartFilter() {
+  return bugChartFilters[state.currentArea] || { startId: '', endId: '' };
+}
+
+/** Sprints que aparecem nos graficos de bugs (mesma lista/ordem usada pelos dois graficos) */
+function bugChartSprints() {
+  return (currentAreaData().squad || []).filter((r) => window.KpiCalc.isRowActive(r));
+}
+
+/** Intervalo [from, to] (indices em bugChartSprints) a exibir nos graficos */
+function bugChartIndexRange() {
+  const list = bugChartSprints();
+  if (!list.length) return { from: 0, to: -1, isDefault: true };
+  const ids = list.map((r) => String(r.id));
+  const { startId, endId } = currentBugChartFilter();
+  const i = startId ? ids.indexOf(String(startId)) : -1;
+  const j = endId ? ids.indexOf(String(endId)) : -1;
+  if (i >= 0 && j >= i) return { from: i, to: j, isDefault: false };
+  if (i >= 0 && !endId) return { from: i, to: list.length - 1, isDefault: false }; // so Inicio: ate a ultima
+  // Padrao: 5 ultimas, terminando na ultima sprint com dado de bug (ignora sprints futuras ainda vazias)
+  const C = window.KpiCalc;
+  let last = list.length - 1;
+  while (last > 0 && !(C.isNum(list[last].bugsOpened) || C.isNum(list[last].bugsResolved) || C.isNum(list[last].bugsCancelled))) last -= 1;
+  return { from: Math.max(0, last - BUG_CHART_DEFAULT_SPRINTS + 1), to: last, isDefault: true };
+}
+
+function renderBugChartFilter() {
+  const box = document.getElementById('bugsChartFilter');
+  if (!box) return;
+  const list = bugChartSprints();
+  const ids = list.map((r) => String(r.id));
+  const filter = currentBugChartFilter();
+
+  // Se uma sprint selecionada deixou de existir (removida/desmarcada), volta para o padrao
+  if ((filter.startId && !ids.includes(String(filter.startId))) || (filter.endId && !ids.includes(String(filter.endId)))) {
+    bugChartFilters[state.currentArea] = { startId: '', endId: '' };
+    return renderBugChartFilter();
+  }
+
+  // Sem selecao, os combos ja mostram as 5 ultimas sprints (padrao)
+  const range = bugChartIndexRange();
+  const selStart = filter.startId || (range.to >= 0 ? ids[range.from] : '');
+  const selEnd = filter.endId || (range.to >= 0 ? ids[range.to] : '');
+  const startIdx = selStart ? ids.indexOf(String(selStart)) : -1;
+  const option = (r, selectedId) => `<option value="${escapeHtml(r.id)}" ${String(r.id) === String(selectedId) ? 'selected' : ''}>${escapeHtml(r.sprint || '—')}</option>`;
+  const startOptions = list.map((r) => option(r, selStart)).join('');
+  // Sprint Fim so lista sprints a partir da Sprint Inicio (nunca anterior a ela)
+  const endOptions = list.slice(Math.max(0, startIdx)).map((r) => option(r, selEnd)).join('');
+
+  box.innerHTML = `
+    <span class="sprint-filter-label">Sprints dos gráficos</span>
+    <select id="bugChartStart" title="Sprint de início" ${list.length ? '' : 'disabled'}>${startOptions}</select>
+    <span class="sprint-filter-sep">até</span>
+    <select id="bugChartEnd" title="Sprint fim" ${list.length ? '' : 'disabled'}>${endOptions}</select>
+    ${range.isDefault
+      ? `<span class="sprint-filter-hint">(${BUG_CHART_DEFAULT_SPRINTS} últimas)</span>`
+      : '<button type="button" class="sprint-filter-clear" id="bugChartClear" title="Voltar para as 5 últimas sprints">✕</button>'}
+  `;
+
+  const apply = (next) => {
+    bugChartFilters[state.currentArea] = next;
+    if (state.page === 'dashboard') renderCharts();
+  };
+
+  document.getElementById('bugChartStart').addEventListener('change', (e) => {
+    const startId = e.target.value;
+    let endId = document.getElementById('bugChartEnd').value;
+    // Se a Fim ficou antes da nova Inicio, a Fim passa a ser a propria Inicio
+    if (ids.indexOf(String(endId)) < ids.indexOf(String(startId))) endId = startId;
+    apply({ startId, endId });
+  });
+  document.getElementById('bugChartEnd').addEventListener('change', (e) => {
+    apply({ startId: document.getElementById('bugChartStart').value, endId: e.target.value });
+  });
+  const clear = document.getElementById('bugChartClear');
+  if (clear) clear.addEventListener('click', () => apply({ startId: '', endId: '' }));
+}
+
 /** Card "Taxa de Bugs Aberto por Sprint": N bug(s) > X,XX% de bugs na sprint */
 function bugsRateCard(bugsRate, caption = 'de bugs na sprint') {
   if (!bugsRate || bugsRate.rate === null) {
@@ -1181,23 +1265,76 @@ function renderCharts() {
   });
 
   // ------ Volumetria de bugs por sprint (sprint sem dado fica vazia, nao "0") ------
-  const activeBugRows = (squad || []).filter((r) => window.KpiCalc.isRowActive(r));
+  // Filtro de sprints dos graficos de bugs (padrao: 5 ultimas). O backlog continua ACUMULADO desde a
+  // primeira sprint: o calculo usa todas as sprints e so o trecho selecionado e exibido.
+  renderBugChartFilter();
+  const bugRange = bugChartIndexRange();
+  const inBugRange = (_, i) => i >= bugRange.from && i <= bugRange.to;
+  const activeBugRows = (squad || []).filter((r) => window.KpiCalc.isRowActive(r)).filter(inBugRange);
   const valOrNull = (v) => (window.KpiCalc.isNum(v) ? toNum(v) : null);
+  // Datas da sprint (Data Inicio / Data Fim da Tabela 3). Eixo: "dd/mm–dd/mm" (compacto); tooltip: data completa.
+  const isoParts = (iso) => (/^\d{4}-\d{2}-\d{2}/.test(iso || '') ? iso.slice(0, 10).split('-') : null);
+  const shortDate = (iso) => { const p = isoParts(iso); return p ? `${p[2]}/${p[1]}` : null; };
+  const fullDate = (iso) => { const p = isoParts(iso); return p ? `${p[2]}/${p[1]}/${p[0]}` : null; };
+  const sprintPeriod = (r, fmt, sep) => {
+    const a = fmt(r.startDate);
+    const b = fmt(r.endDate);
+    if (a && b) return `${a}${sep}${b}`;
+    if (a) return `início ${a}`;
+    if (b) return `fim ${b}`;
+    return null;
+  };
+  const bugLabels = activeBugRows.map((r) => {
+    const period = sprintPeriod(r, shortDate, '–');
+    return period ? [r.sprint || '—', period] : (r.sprint || '—'); // 2 linhas: nome da sprint + periodo
+  });
   charts.bugs = new Chart(bugsCtx, {
     type: 'bar',
     data: {
-      labels: activeBugRows.map((r) => r.sprint || '—'),
+      labels: bugLabels,
       datasets: [
         { label: 'Abertos', data: activeBugRows.map((r) => valOrNull(r.bugsOpened)), backgroundColor: COLORS.bugOpen, borderRadius: 6 },
         { label: 'Resolvidos', data: activeBugRows.map((r) => valOrNull(r.bugsResolved)), backgroundColor: COLORS.bugResolved, borderRadius: 6 },
         { label: 'Cancelados', data: activeBugRows.map((r) => valOrNull(r.bugsCancelled)), backgroundColor: COLORS.bugCancelled, borderRadius: 6 },
       ],
     },
-    options: commonOptions,
+    options: {
+      ...commonOptions,
+      layout: { padding: { top: 40 } }, // espaco para o rotulo "escalonado" da barra mais alta
+      plugins: {
+        ...commonOptions.plugins,
+        // Evita sobreposicao dos numeros (ex: "1616"): fonte um pouco menor e, quando a barra
+        // de Resolvidos tem um vizinho com 2+ digitos, o rotulo dela sobe uma linha.
+        datalabels: {
+          ...commonOptions.plugins.datalabels,
+          font: { weight: '700', size: 10 },
+          offset: (c) => {
+            if (c.datasetIndex !== 1) return 2;
+            const i = c.dataIndex;
+            const wide = (ds) => { const v = c.chart.data.datasets[ds].data[i]; return v !== null && v !== undefined && Math.abs(v) >= 10; };
+            return wide(0) || wide(1) || wide(2) ? 15 : 2;
+          },
+        },
+        tooltip: {
+          callbacks: {
+            // Titulo do tooltip: "Sprint 31" + "01/06/2026 a 14/06/2026"
+            title: (items) => {
+              const r = activeBugRows[items[0].dataIndex];
+              const period = sprintPeriod(r, fullDate, ' a ');
+              return period ? [r.sprint || '—', period] : (r.sprint || '—');
+            },
+          },
+        },
+      },
+      scales: {
+        ...commonOptions.scales,
+        x: { ...commonOptions.scales.x, ticks: { autoSkip: false, font: { size: 10 }, lineHeight: 1.15 } },
+      },
+    },
   });
 
   // ------ Evolucao do backlog de bugs (acumulado sprint a sprint) x meta ------
-  const series = window.KpiCalc.backlogSeries(squad);
+  const series = window.KpiCalc.backlogSeries(squad).filter(inBugRange);
   const backlogTarget = window.KpiCalc.resolveTargets(currentAreaData().targets).backlog;
   charts.backlog = new Chart(backlogCtx, {
     type: 'line',
@@ -1431,10 +1568,10 @@ function renderKpis() {
       else if (kpi5.delta < 0) phrase = `${formatInt(absDelta)} ${bugsWord} abertos a menos que a sprint anterior`;
       else phrase = 'Igual à sprint anterior';
 
-      const pctText = kpi5.pct !== null ? ` (${formatPercent(kpi5.pct, { signed: true })})` : '';
+      // Percentual (kpi5.pct) continua calculado, mas nao e exibido no card (decisao do Andre)
       bugBlocks.push(kpiListItem('kpi5', `
         <div class="kpi-list-value ${cls}">
-          ${formatSignedInt(kpi5.delta)} bugs${pctText}
+          ${formatSignedInt(kpi5.delta)} bugs
           <span class="kpi-trend ${t.cls}">${t.symbol}</span>
         </div>
         <div class="kpi-phrase">${phrase}</div>
@@ -1449,8 +1586,13 @@ function renderKpis() {
       bugBlocks.push(kpiListItem('kpi8', '<div class="kpi-list-value">—</div><div class="kpi-phrase">Dados insuficientes (cadastre Bugs Abertos/Resolvidos na Tabela 3)</div>'));
     } else {
       const cls = targetColorClass('resolution', kpi8.rate * 100);
+      // % de cancelados sobre o total de bugs abertos (mesma base da taxa de resolucao), em amarelo
+      const cancelPct = kpi8.totalOpened ? kpi8.totalCancelled / kpi8.totalOpened : null;
+      const cancelPctTag = cancelPct === null
+        ? ''
+        : `<span class="kpi-cancel-pct" title="Bugs cancelados ÷ bugs abertos (${formatInt(kpi8.totalCancelled)} de ${formatInt(kpi8.totalOpened)})">${formatPercent(cancelPct)} cancelados</span>`;
       bugBlocks.push(kpiListItem('kpi8', `
-        <div class="kpi-list-value ${cls}">${formatPercent(kpi8.rate)}</div>
+        <div class="kpi-list-value ${cls}">${formatPercent(kpi8.rate)}${cancelPctTag}</div>
         <div class="kpi-phrase">Bugs abertos: ${formatInt(kpi8.totalOpened)} · Bugs resolvidos: ${formatInt(kpi8.totalResolved)} · Bugs cancelados: ${formatInt(kpi8.totalCancelled)}</div>
         ${periodTag(`Todas as sprints (${bugSprints.length})`)}
       `));
