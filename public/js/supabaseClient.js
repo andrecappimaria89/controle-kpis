@@ -174,10 +174,46 @@ async function saveAreaData(areaId, areaName, automationRows, squadRows, cycleTi
   return { targetsSaved: true };
 }
 
+// ---------------------------------------------------------------------------
+// Informativo (modal de abertura) - registro unico em app_settings, key = 'informativo'
+// ---------------------------------------------------------------------------
+const INFORMATIVO_KEY = 'informativo';
+
+/** Erro de "tabela app_settings nao existe" (migration supabase/migration_informativo.sql nao rodada) */
+function isMissingTableError(error) {
+  return Boolean(error) && (error.code === 'PGRST205' || error.code === '42P01' || /app_settings/i.test(error.message || ''));
+}
+
+/** Retorna { value } (value = null se ainda nao cadastrado) ou { missingTable: true } */
+async function fetchInformativo() {
+  if (!supabaseClient) return { value: null };
+  const { data, error } = await supabaseClient.from('app_settings').select('value').eq('key', INFORMATIVO_KEY).maybeSingle();
+  if (error) {
+    if (isMissingTableError(error)) return { missingTable: true };
+    throw error;
+  }
+  return { value: data ? data.value : null };
+}
+
+/** Grava o informativo. Retorna { saved: true } ou { missingTable: true } */
+async function saveInformativo(value) {
+  if (!supabaseClient) throw new Error('Supabase nao configurado');
+  const { error } = await supabaseClient
+    .from('app_settings')
+    .upsert({ key: INFORMATIVO_KEY, value, updated_at: new Date().toISOString() }, { onConflict: 'key' });
+  if (error) {
+    if (isMissingTableError(error)) return { missingTable: true };
+    throw error;
+  }
+  return { saved: true };
+}
+
 window.DataStore = {
   IS_SUPABASE_CONFIGURED,
   localLoad,
   localSave,
   fetchAllData,
   saveAreaData,
+  fetchInformativo,
+  saveInformativo,
 };

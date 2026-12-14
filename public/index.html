@@ -64,6 +64,24 @@
   </div>
 </div>
 
+<!-- ======================= MODAL: INFORMATIVO (abre ao carregar a pagina) ======================= -->
+<div id="infoOverlay" class="modal-overlay" style="display:none;" aria-hidden="true">
+  <div class="modal-box info-modal-box" role="dialog" aria-modal="true" aria-labelledby="infoTitle">
+    <div class="modal-head">
+      <div>
+        <h2 id="infoTitle">Informativo</h2>
+        <p id="infoMeta" class="modal-meta"></p>
+      </div>
+      <button id="infoCloseX" class="modal-close" aria-label="Fechar">✕</button>
+    </div>
+    <div id="infoBody" class="modal-body"></div>
+    <div class="modal-footer info-modal-footer">
+      <label class="info-dont-show"><input type="checkbox" id="infoDontShow" /> Não exibir novamente</label>
+      <button id="infoClose" class="btn btn-primary">Fechar</button>
+    </div>
+  </div>
+</div>
+
 <main>
 
   <!-- ======================= PÁGINA: DASHBOARD ======================= -->
@@ -253,6 +271,19 @@
             <tbody></tbody>
           </table>
         </div>
+      </div>
+
+      <div class="table-card" id="infoCard">
+        <div class="table-card-head">
+          <h3>Informativo — modal exibido ao abrir o painel <span class="info-scope">vale para todas as squads</span></h3>
+          <div class="table-card-actions">
+            <button class="btn btn-ghost-light" id="infoPreviewBtn" type="button">👁 Pré-visualizar</button>
+            <button class="btn btn-add" id="infoAddBtn" type="button">+ Adicionar item</button>
+            <button class="btn btn-primary" id="infoSaveBtn" type="button">Salvar informativo</button>
+            <button class="btn-collapse" data-collapse="infoCard" title="Minimizar/Expandir">▾</button>
+          </div>
+        </div>
+        <div class="info-editor" id="infoEditor"></div>
       </div>
     </section>
   </div>

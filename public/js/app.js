@@ -1842,6 +1842,217 @@ function duplicateStructureToAllAreas() {
   renderAll();
 }
 
+// --------------------------- INFORMATIVO (modal de abertura) ---------------------------
+// Conteudo cadastrado na aba Cadastro (card "Informativo"), igual para todas as squads.
+// Gravado no Supabase (tabela app_settings) ou, sem Supabase/sem migration, so neste navegador.
+// O modal abre ao carregar a pagina; "Nao exibir novamente" guarda a VERSAO do conteudo vista
+// neste navegador. Quando o conteudo muda, a versao muda e o modal volta a aparecer.
+const INFO_LOCAL_KEY = 'kpi_informativo_v1';      // copia local do conteudo
+const INFO_SEEN_KEY = 'kpi_informativo_visto';    // versao marcada como "nao exibir novamente"
+let informativo = defaultInformativo();
+let informativoDirty = false;
+let informativoMissingTable = false;
+
+function defaultInformativo() {
+  return { enabled: true, title: 'Informativo', items: [] };
+}
+
+function normalizeInformativo(v) {
+  const base = defaultInformativo();
+  if (!v || typeof v !== 'object') return base;
+  return {
+    enabled: v.enabled !== false,
+    title: typeof v.title === 'string' && v.title.trim() ? v.title : base.title,
+    items: Array.isArray(v.items)
+      ? v.items.map((it) => ({ id: it.id || makeId(), date: it.date || '', title: it.title || '', description: it.description || '' }))
+      : [],
+  };
+}
+
+function safeStorageGet(key) { try { return localStorage.getItem(key); } catch (e) { return null; } }
+function safeStorageSet(key, value) { try { localStorage.setItem(key, value); } catch (e) { /* navegador sem storage */ } }
+
+/** Itens com algum texto, em ordem de data (sem data vai para o fim) */
+function informativoVisibleItems(info = informativo) {
+  return info.items
+    .filter((it) => (it.title || '').trim() || (it.description || '').trim())
+    .slice()
+    .sort((a, b) => (a.date || '9999') < (b.date || '9999') ? -1 : (a.date || '9999') > (b.date || '9999') ? 1 : 0);
+}
+
+/** Versao do conteudo exibido (muda sempre que titulo/itens mudam) */
+function informativoVersion(info = informativo) {
+  const str = JSON.stringify({ t: info.title, i: informativoVisibleItems(info).map((it) => [it.date, it.title, it.description]) });
+  let h = 5381;
+  for (let i = 0; i < str.length; i += 1) h = ((h << 5) + h + str.charCodeAt(i)) >>> 0;
+  return h.toString(36);
+}
+
+function formatInfoDate(iso) {
+  const m = /^(\d{4})-(\d{2})-(\d{2})/.exec(iso || '');
+  return m ? `${m[3]}/${m[2]}/${m[1]}` : '';
+}
+
+async function loadInformativo() {
+  const local = (() => { try { return JSON.parse(safeStorageGet(INFO_LOCAL_KEY) || 'null'); } catch (e) { return null; } })();
+  if (window.DataStore.IS_SUPABASE_CONFIGURED && window.DataStore.fetchInformativo) {
+    try {
+      const res = await window.DataStore.fetchInformativo();
+      if (res.missingTable) {
+        informativoMissingTable = true;
+        informativo = normalizeInformativo(local);
+        return;
+      }
+      informativo = normalizeInformativo(res.value);
+      return;
+    } catch (err) {
+      console.error('Falha ao carregar o informativo:', err);
+    }
+  }
+  informativo = normalizeInformativo(local);
+}
+
+async function saveInformativoNow() {
+  if (MODO_DIRETORIA) return;
+  const value = normalizeInformativo(informativo);
+  if (!MODO_DIRETORIA) safeStorageSet(INFO_LOCAL_KEY, JSON.stringify(value));
+  if (window.DataStore.IS_SUPABASE_CONFIGURED && window.DataStore.saveInformativo) {
+    try {
+      const res = await window.DataStore.saveInformativo(value);
+      if (res.missingTable) {
+        informativoMissingTable = true;
+        informativoDirty = false;
+        renderInformativoEditor();
+        showToast('Informativo salvo só neste navegador: rode a migration supabase/migration_informativo.sql no Supabase.', 'error');
+        return;
+      }
+      informativoMissingTable = false;
+    } catch (err) {
+      console.error(err);
+      showToast('Erro ao salvar o informativo no Supabase. Ele ficou salvo só neste navegador.', 'error');
+      return;
+    }
+  }
+  informativoDirty = false;
+  renderInformativoEditor();
+  showToast('Informativo salvo com sucesso!', 'success');
+}
+
+function renderInformativoEditor() {
+  const box = document.getElementById('infoEditor');
+  if (!box) return;
+  const rows = informativo.items.map((it, idx) => `
+    <tr>
+      <td><input type="date" class="cell-input info-date" data-info-idx="${idx}" data-info-field="date" value="${escapeHtml(it.date)}" /></td>
+      <td><input type="text" maxlength="80" class="cell-input info-item-title" data-info-idx="${idx}" data-info-field="title" value="${escapeHtml(it.title)}" placeholder="Título" /></td>
+      <td><textarea rows="2" maxlength="400" class="cell-input" data-info-idx="${idx}" data-info-field="description" placeholder="Descrição (opcional)">${escapeHtml(it.description)}</textarea></td>
+      <td><button class="row-delete" type="button" data-info-remove="${idx}" title="Remover item">✕</button></td>
+    </tr>`).join('');
+
+  const status = informativoDirty
+    ? '<span class="info-unsaved">● Alterações não salvas — clique em "Salvar informativo"</span>'
+    : (informativoMissingTable ? '<span class="info-unsaved">Salvo só neste navegador — rode a migration supabase/migration_informativo.sql</span>' : '');
+
+  box.innerHTML = `
+    <div class="info-settings">
+      <label><input type="checkbox" class="row-include-checkbox" id="infoEnabled" ${informativo.enabled ? 'checked' : ''} /> Exibir o informativo ao abrir o painel</label>
+      <label>Título do modal <input type="text" maxlength="60" class="cell-input" id="infoTitleInput" value="${escapeHtml(informativo.title)}" /></label>
+    </div>
+    <p class="info-hint">Os itens aparecem em ordem de data, como uma linha do tempo. Ao salvar uma alteração, o modal volta a aparecer até para quem marcou "Não exibir novamente". ${status}</p>
+    ${informativo.items.length ? `
+    <div class="table-scroll" style="padding:0;">
+      <table class="data-table info-table">
+        <thead><tr><th>Data</th><th>Título</th><th>Descrição</th><th></th></tr></thead>
+        <tbody>${rows}</tbody>
+      </table>
+    </div>` : '<div class="info-empty">Nenhum item cadastrado. Clique em "+ Adicionar item".</div>'}
+  `;
+
+  const markDirty = () => {
+    if (!informativoDirty) { informativoDirty = true; renderInformativoStatusOnly(); }
+  };
+  document.getElementById('infoEnabled').addEventListener('change', (e) => { informativo.enabled = e.target.checked; markDirty(); });
+  document.getElementById('infoTitleInput').addEventListener('input', (e) => { informativo.title = e.target.value; markDirty(); });
+  box.querySelectorAll('[data-info-field]').forEach((el) => {
+    el.addEventListener('input', (e) => {
+      const it = informativo.items[Number(e.target.dataset.infoIdx)];
+      if (it) { it[e.target.dataset.infoField] = e.target.value; markDirty(); }
+    });
+  });
+  box.querySelectorAll('[data-info-remove]').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      informativo.items.splice(Number(btn.dataset.infoRemove), 1);
+      informativoDirty = true;
+      renderInformativoEditor();
+    });
+  });
+}
+
+/** Atualiza so o aviso de "nao salvo" sem redesenhar os campos (nao perde o foco ao digitar) */
+function renderInformativoStatusOnly() {
+  const hint = document.querySelector('#infoEditor .info-hint');
+  if (!hint || hint.querySelector('.info-unsaved')) return;
+  hint.insertAdjacentHTML('beforeend', ' <span class="info-unsaved">● Alterações não salvas — clique em "Salvar informativo"</span>');
+}
+
+function openInformativoModal({ preview = false } = {}) {
+  const overlay = document.getElementById('infoOverlay');
+  if (!overlay) return;
+  const items = informativoVisibleItems();
+  document.getElementById('infoTitle').textContent = informativo.title || 'Informativo';
+  document.getElementById('infoMeta').textContent = preview ? 'Pré-visualização (como ficará para quem abrir o painel)' : '';
+  document.getElementById('infoBody').innerHTML = items.length
+    ? `<ul class="info-timeline">${items.map((it) => `
+        <li>
+          ${it.date ? `<div class="info-tl-date">${escapeHtml(formatInfoDate(it.date))}</div>` : ''}
+          ${it.title ? `<div class="info-tl-title">${escapeHtml(it.title)}</div>` : ''}
+          ${it.description ? `<div class="info-tl-desc">${escapeHtml(it.description)}</div>` : ''}
+        </li>`).join('')}</ul>`
+    : '<div class="info-empty">Nenhum item cadastrado ainda.</div>';
+  const dontShow = document.getElementById('infoDontShow');
+  dontShow.checked = false;
+  dontShow.parentElement.style.visibility = preview ? 'hidden' : '';
+  overlay.dataset.preview = preview ? '1' : '';
+  overlay.style.display = 'flex';
+  overlay.setAttribute('aria-hidden', 'false');
+}
+
+function closeInformativoModal() {
+  const overlay = document.getElementById('infoOverlay');
+  if (!overlay || overlay.style.display !== 'flex') return;
+  // "Nao exibir novamente": guarda a versao atual; se o conteudo mudar, o modal volta
+  if (!overlay.dataset.preview && document.getElementById('infoDontShow').checked) {
+    safeStorageSet(INFO_SEEN_KEY, informativoVersion());
+  }
+  overlay.style.display = 'none';
+  overlay.setAttribute('aria-hidden', 'true');
+}
+
+/** Abre o modal ao carregar a pagina, se estiver ativo, tiver itens e nao foi marcado "nao exibir" */
+function maybeShowInformativo() {
+  if (!informativo.enabled || !informativoVisibleItems().length) return;
+  if (safeStorageGet(INFO_SEEN_KEY) === informativoVersion()) return;
+  openInformativoModal();
+}
+
+function bindInformativo() {
+  document.getElementById('infoCloseX').addEventListener('click', closeInformativoModal);
+  document.getElementById('infoClose').addEventListener('click', closeInformativoModal);
+  document.getElementById('infoOverlay').addEventListener('click', (e) => {
+    if (e.target.id === 'infoOverlay') closeInformativoModal();
+  });
+  document.addEventListener('keydown', (e) => { if (e.key === 'Escape') closeInformativoModal(); });
+  document.getElementById('infoAddBtn').addEventListener('click', () => {
+    informativo.items.push({ id: makeId(), date: new Date().toISOString().slice(0, 10), title: '', description: '' });
+    informativoDirty = true;
+    renderInformativoEditor();
+    const titles = document.querySelectorAll('#infoEditor .info-item-title');
+    if (titles.length) titles[titles.length - 1].focus();
+  });
+  document.getElementById('infoSaveBtn').addEventListener('click', saveInformativoNow);
+  document.getElementById('infoPreviewBtn').addEventListener('click', () => openInformativoModal({ preview: true }));
+}
+
 // ----------------------------------- MODE --------------------------------------
 function setPage(page) {
   if (MODO_DIRETORIA && page !== 'dashboard') return; // Visao Diretoria: so o Dashboard
@@ -2132,6 +2343,12 @@ async function init() {
   });
   bindPageToggle();
   bindExecutiveSummary();
+
+  // Informativo: carrega o conteudo, monta o editor do Cadastro e abre o modal ao carregar a pagina
+  bindInformativo();
+  await loadInformativo();
+  renderInformativoEditor();
+  maybeShowInformativo();
 
   document.querySelectorAll('[data-collapse]').forEach((btn) => {
     btn.addEventListener('click', () => {
