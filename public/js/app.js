@@ -120,6 +120,15 @@ let charts = { automation: null, bugs: null, backlog: null, agility: null };
 /** Controla se titulo/descricao dos KPIs estao editaveis (fica travado por padrao) */
 let kpiEditMode = false;
 
+/**
+ * VISAO DIRETORIA: aberta pelo link com "?modo=diretoria" (ex: https://controle-kpis.netlify.app/?modo=diretoria).
+ * Somente leitura: sem Cadastro, sem Editar KPIs, sem Salvar, e nada e gravado (Supabase ou navegador).
+ * Nao e controle de acesso: o link normal continua aberto e editavel como antes.
+ */
+const MODO_DIRETORIA = (() => {
+  try { return new URLSearchParams(window.location.search).get('modo') === 'diretoria'; } catch (e) { return false; }
+})();
+
 // -------------------------------- HELPERS ------------------------------------
 const { toNum, isNum } = window.KpiCalc;
 
@@ -213,7 +222,7 @@ async function loadInitialData() {
   // terminar), usamos essas alteracoes agora e tentamos sincroniza-las,
   // em vez de deixar o fetch do servidor sobrescreve-las silenciosamente.
   const localBeforeFetch = window.DataStore.localLoad();
-  if (localBeforeFetch && localBeforeFetch.__dirty && window.DataStore.IS_SUPABASE_CONFIGURED) {
+  if (!MODO_DIRETORIA && localBeforeFetch && localBeforeFetch.__dirty && window.DataStore.IS_SUPABASE_CONFIGURED) {
     state = localBeforeFetch;
     repairAreaData();
     updateConnectionStatus('local', 'Sincronizando alterações pendentes…');
@@ -330,6 +339,7 @@ let autosaveInFlight = false;
  * depois, para nao disparar uma chamada de rede a cada tecla digitada.
  */
 function scheduleAutosave() {
+  if (MODO_DIRETORIA) return; // Visao Diretoria: somente leitura, nunca grava
   state.__dirty = true; // marca que ha alteracoes ainda nao confirmadas no Supabase
   if (!window.DataStore.IS_SUPABASE_CONFIGURED) {
     // modo local: a "ultima atualizacao" e o momento desta edicao
@@ -362,6 +372,7 @@ async function ensureAreaIds() {
 }
 
 async function persistState(opts = {}) {
+  if (MODO_DIRETORIA) return true; // Visao Diretoria: somente leitura, nunca grava
   const { silent = false } = opts;
   window.DataStore.localSave(state); // rede de seguranca local, sempre grava primeiro
 
@@ -941,9 +952,9 @@ function cycleTimeCard({ days, hours }) {
       <div class="metric-icon orange">⏱️</div>
       <div class="metric-label">Cycle Time</div>
       <div class="cycle-time-row">
-        <input type="number" min="0" step="1" class="metric-value-input cycle-time-input" data-metric-field="cycleTimeDays" value="${days ?? ''}" placeholder="0" />
+        <input type="number" min="0" step="1" class="metric-value-input cycle-time-input" data-metric-field="cycleTimeDays" value="${days ?? ''}" placeholder="0" ${MODO_DIRETORIA ? 'readonly tabindex="-1"' : ''} />
         <span class="cycle-time-unit">d</span>
-        <input type="number" min="0" step="1" class="metric-value-input cycle-time-input" data-metric-field="cycleTimeHours" value="${hours ?? ''}" placeholder="0" />
+        <input type="number" min="0" step="1" class="metric-value-input cycle-time-input" data-metric-field="cycleTimeHours" value="${hours ?? ''}" placeholder="0" ${MODO_DIRETORIA ? 'readonly tabindex="-1"' : ''} />
         <span class="cycle-time-unit">h</span>
       </div>
       <div class="metric-caption">Dias e horas (editável)</div>
@@ -1833,6 +1844,7 @@ function duplicateStructureToAllAreas() {
 
 // ----------------------------------- MODE --------------------------------------
 function setPage(page) {
+  if (MODO_DIRETORIA && page !== 'dashboard') return; // Visao Diretoria: so o Dashboard
   state.page = page;
   if (page === 'cadastro' && state.view === 'overview') {
     state.view = 'squad'; // Cadastro e sempre de uma squad
@@ -2062,6 +2074,17 @@ async function init() {
   await loadInitialData();
   renderAreaTabs();
 
+  // Visao Diretoria: sempre abre no Dashboard, comecando pela Visao Geral (todas as squads)
+  if (MODO_DIRETORIA) {
+    document.body.classList.add('modo-diretoria');
+    document.title = 'KPIs Área de Qualidade · Visão Diretoria';
+    const brandTitle = document.querySelector('.brand-text h1');
+    if (brandTitle) brandTitle.insertAdjacentHTML('beforeend', ' <span class="diretoria-badge">Visão Diretoria</span>');
+    state.page = 'dashboard';
+    state.view = 'overview';
+    kpiEditMode = false;
+  }
+
   // aplica a tela inicial (Dashboard ou Cadastro) de acordo com o estado carregado
   if (state.view !== 'overview' && state.view !== 'squad') state.view = 'squad';
   if (state.page === 'cadastro' && state.view === 'overview') state.view = 'squad';
@@ -2120,6 +2143,7 @@ async function init() {
   // rede de seguranca final: garante que a ultima versao fique no navegador
   // mesmo se a aba for fechada antes do autosave (1.5s) disparar.
   window.addEventListener('beforeunload', () => {
+    if (MODO_DIRETORIA) return; // somente leitura: nao grava nada no navegador
     window.DataStore.localSave(state);
   });
 

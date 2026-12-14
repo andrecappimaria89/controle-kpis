@@ -1044,3 +1044,24 @@ main {
   .verdict-tile-value { font-size: 28px; }
 }
 .rate-yellow { color: var(--yellow) !important; }
+
+/* ---------------- Visao Diretoria (?modo=diretoria): somente leitura ---------------- */
+body.modo-diretoria .page-toggle,
+body.modo-diretoria #editKpisBtn,
+body.modo-diretoria #saveBtn,
+body.modo-diretoria #pageCadastro { display: none !important; }
+body.modo-diretoria .cycle-time-input { pointer-events: none; border-color: transparent; background: transparent; }
+.diretoria-badge {
+  display: inline-block;
+  vertical-align: middle;
+  margin-left: 8px;
+  padding: 2px 10px;
+  border-radius: 999px;
+  background: rgba(255, 255, 255, 0.16);
+  border: 1px solid rgba(255, 255, 255, 0.35);
+  color: #fff;
+  font-size: 11px;
+  font-weight: 700;
+  letter-spacing: 0.05em;
+  text-transform: uppercase;
+}
